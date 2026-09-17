@@ -1,0 +1,23 @@
+{
+  "name": "app-provisiona",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RNP Provisional Driving Test - Trilingual (Kinyarwanda/English/French) MCQ Exam App",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build -w server && npm run build -w client",
+    "db:migrate": "npm run db:migrate -w server",
+    "db:seed": "npm run db:seed -w server",
+    "db:studio": "npm run db:studio -w server",
+    "extract:pdf": "python scripts/pdf_extractor.py"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

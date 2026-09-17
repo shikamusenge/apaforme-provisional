@@ -1,0 +1,167 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite" // switch to "mysql" for production DB
+  url      = env("DATABASE_URL")
+}
+
+// NOTE: enums are stored as String scalars so the schema works on BOTH
+// SQLite (dev) and MySQL (prod). Values are uppercase codes:
+//   Language:       KI | EN | FR
+//   PcStatus:       FREE | BUSY
+//   SessionStatus:  ASSIGNED | STARTED | FINISHED | ABANDONED
+//   CandidateStatus: ACTIVE | BLOCKED
+//   ExamStatus:     DRAFT | ACTIVE | CLOSED
+//   AnswerLetter:   A | B | C | D
+
+model Admin {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  passwordHash String
+  name         String?
+  lang         String   @default("EN")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// A physical machine at the exam centre
+model Pc {
+  id           String    @id @default(cuid())
+  code         String    @unique // e.g. PC-01
+  name         String? // friendly label
+  status       String    @default("FREE") // FREE | BUSY
+  candidateId  String?   @unique
+  candidate    Candidate? @relation(fields: [candidateId], references: [id], onDelete: SetNull)
+  lastActiveAt DateTime?
+  createdAt    DateTime  @default(now())
+
+  sessions ExamSession[]
+}
+
+model Candidate {
+  id            String          @id @default(cuid())
+  nationalId    String          @unique
+  firstName     String
+  lastName      String
+  middleName    String?
+  photoPath     String?
+  preferredLang String          @default("KI") // KI | EN | FR
+  status        String          @default("ACTIVE") // ACTIVE | BLOCKED
+  pc            Pc?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  sessions ExamSession[]
+}
+
+// A question from the PDF bank. Correct answer stored as letter,
+// language-specific text lives in QuestionContent.
+model Question {
+  id            String   @id @default(cuid())
+  number        Int      @unique
+  pattern       String? // code/number in source PDF
+  category      String? // Stopping, Parking, Signs, Signals...
+  imagePath     String?
+  correctLetter String? // A | B | C | D — null until filled in (source PDF gaps)
+  createdAt     DateTime @default(now())
+
+  contents  QuestionContent[]
+  examLinks ExamQuestion[]
+  answers   ExamAnswer[]
+}
+
+model QuestionContent {
+  id         String   @id @default(cuid())
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionId String
+  lang       String // KI | EN | FR
+  text       String
+  optionA    String
+  optionB    String
+  optionC    String
+  optionD    String
+
+  @@unique([questionId, lang])
+}
+
+// An exam the admin configures (picks how many questions, timer, pass mark)
+model Exam {
+  id               String        @id @default(cuid())
+  title            String
+  description      String?
+  timerMinutes     Int           @default(30)
+  passPercent      Float         @default(80)
+  numQuestions     Int           @default(40)
+  shuffleQuestions Boolean       @default(true)
+  shuffleOptions   Boolean       @default(true)
+  status           String        @default("DRAFT") // DRAFT | ACTIVE | CLOSED
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  questions ExamQuestion[]
+  sessions  ExamSession[]
+}
+
+// Which questions belong to an exam (optional; if empty, a random sample is used)
+model ExamQuestion {
+  exam       Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  examId     String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionId String
+  order      Int
+
+  @@id([examId, questionId])
+}
+
+// A candidate's attempt at an exam on a specific PC
+model ExamSession {
+  id              String      @id @default(cuid())
+  exam            Exam        @relation(fields: [examId], references: [id])
+  examId          String
+  candidate       Candidate   @relation(fields: [candidateId], references: [id])
+  candidateId     String
+  pc              Pc?         @relation(fields: [pcId], references: [id])
+  pcId            String?
+  status          String      @default("ASSIGNED") // ASSIGNED | STARTED | FINISHED | ABANDONED
+  tokenHash       String? // per-session token (reserved)
+  startedAt       DateTime?
+  endedAt         DateTime?
+  timeRemaining   Int? // seconds left
+  currentQuestion Int         @default(0)
+  lastActiveAt    DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  answers ExamAnswer[]
+  result  ExamResult?
+
+  @@index([examId, candidateId])
+}
+
+model ExamAnswer {
+  id             String      @id @default(cuid())
+  session        ExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionId      String
+  question       Question    @relation(fields: [questionId], references: [id])
+  questionId     String
+  selectedLetter String? // A | B | C | D
+  isCorrect      Boolean?
+  answeredAt     DateTime?
+
+  @@unique([sessionId, questionId])
+}
+
+model ExamResult {
+  id              String      @id @default(cuid())
+  session         ExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionId       String      @unique
+  totalQuestions  Int
+  correctCount    Int
+  wrongCount      Int
+  unansweredCount Int
+  scorePercent    Float
+  passed          Boolean
+  awardedAt       DateTime    @default(now())
+}

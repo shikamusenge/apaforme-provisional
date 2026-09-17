@@ -1,0 +1,239 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import fs from 'node:fs';
+import { prisma } from '../lib/prisma.js';
+import { AppError } from '../lib/errors.js';
+import { requireAdmin } from '../middleware/auth.js';
+import { validateBody } from '../middleware/validate.js';
+import { toLanguage } from '../utils/helpers.js';
+
+const router = Router();
+router.use(requireAdmin);
+
+const UPLOAD_DIR = path.join(process.cwd(), 'uploads', 'candidates');
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+    cb(null, UPLOAD_DIR);
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+    cb(null, `cand-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 3 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!/image\/(jpeg|png|webp|jpg)/.test(file.mimetype)) cb(new AppError(400, 'Only jpeg/png/webp images allowed'));
+    else cb(null, true);
+  },
+});
+
+const candidateSchema = z.object({
+  nationalId: z.string().min(2).max(64),
+  firstName: z.string().min(1).max(100),
+  lastName: z.string().min(1).max(100),
+  middleName: z.string().max(100).optional().nullable(),
+  preferredLang: z.enum(['KI', 'EN', 'FR']).optional(),
+  photoPath: z.string().optional().nullable(),
+});
+
+router.get('/', async (req, res, next) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const status = String(req.query.status || '').trim();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const perPage = Math.min(100, Math.max(1, Number(req.query.perPage) || 20));
+
+    const where: Record<string, unknown> = {};
+    if (search) {
+      where.OR = [
+        { firstName: { contains: search } },
+        { lastName: { contains: search } },
+        { middleName: { contains: search } },
+        { nationalId: { contains: search } },
+      ];
+    }
+    if (status && (status === 'ACTIVE' || status === 'BLOCKED')) where.status = status;
+
+    const [total, candidates] = await Promise.all([
+      prisma.candidate.count({ where }),
+      prisma.candidate.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * perPage,
+        take: perPage,
+        include: { pc: { select: { id: true, code: true, name: true } } },
+      }),
+    ]);
+
+    res.json({ success: true, data: candidates, total, page, perPage });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/:id', async (req, res, next) => {
+  try {
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      include: {
+        pc: { select: { id: true, code: true, name: true } },
+        sessions: { include: { exam: true, result: true }, orderBy: { createdAt: 'desc' } },
+      },
+    });
+    if (!candidate) throw new AppError(404, 'Candidate not found');
+    res.json({ success: true, data: candidate });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/', validateBody((v) => candidateSchema.parse(v)), async (req, res, next) => {
+  try {
+    const data = req.body;
+    const candidate = await prisma.candidate.create({
+      data: {
+        nationalId: data.nationalId,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        middleName: data.middleName || null,
+        preferredLang: toLanguage(data.preferredLang || 'KI'),
+        photoPath: data.photoPath || null,
+      },
+      include: { pc: true },
+    });
+    res.status(201).json({ success: true, data: candidate });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/:id', validateBody((v) => candidateSchema.partial().parse(v)), async (req, res, next) => {
+  try {
+    const data = req.body as Record<string, unknown>;
+    if (data.preferredLang) data.preferredLang = toLanguage(String(data.preferredLang));
+    const candidate = await prisma.candidate.update({
+      where: { id: req.params.id },
+      data,
+      include: { pc: true },
+    });
+    res.json({ success: true, data: candidate });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id', async (req, res, next) => {
+  try {
+    await prisma.$transaction(async (tx) => {
+      const sessions = await tx.examSession.findMany({
+        where: { candidateId: req.params.id },
+        select: { id: true },
+      });
+      const sessionIds = sessions.map((s) => s.id);
+      await tx.examAnswer.deleteMany({ where: { sessionId: { in: sessionIds } } });
+      await tx.examResult.deleteMany({ where: { sessionId: { in: sessionIds } } });
+      await tx.examSession.deleteMany({ where: { id: { in: sessionIds } } });
+      await tx.pc.updateMany({
+        where: { candidateId: req.params.id },
+        data: { candidateId: null, status: 'FREE' },
+      });
+      await tx.candidate.delete({ where: { id: req.params.id } });
+    });
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/photo', upload.single('photo'), async (req, res, next) => {
+  try {
+    if (!req.file) throw new AppError(400, 'No file uploaded');
+    const candidate = await prisma.candidate.update({
+      where: { id: req.params.id },
+      data: { photoPath: `/uploads/candidates/${req.file.filename}` },
+    });
+    res.json({ success: true, data: candidate });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const assignPcSchema = z.object({ pcId: z.string().min(1) });
+
+router.post('/:id/assign-pc', validateBody((v) => assignPcSchema.parse(v)), async (req, res, next) => {
+  try {
+    const { pcId } = req.body as z.infer<typeof assignPcSchema>;
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      include: { pc: { select: { id: true } } },
+    });
+    if (!candidate) throw new AppError(404, 'Candidate not found');
+    if (candidate.pc?.id === pcId) {
+      const already = await prisma.pc.findUnique({ where: { id: pcId } });
+      res.json({ success: true, candidate, pc: already });
+      return;
+    }
+
+    const pc = await prisma.pc.findUnique({ where: { id: pcId } });
+    if (!pc) throw new AppError(404, 'PC not found');
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // free the candidate's previous PC if any
+      if (candidate.pc) {
+        await tx.pc.update({ where: { id: candidate.pc.id }, data: { candidateId: null, status: 'FREE' } });
+      }
+      // free the target PC of its previous candidate if any
+      await tx.pc.updateMany({ where: { code: pc.code }, data: { candidateId: null } });
+      // hook the candidate to the target PC
+      const cand = await tx.candidate.update({
+        where: { id: candidate.id },
+        data: { pc: { connect: { id: pc.id } } },
+        include: { pc: true },
+      });
+      const updatedPc = await tx.pc.update({
+        where: { id: pc.id },
+        data: { status: 'BUSY' },
+      });
+      return { cand, updatedPc };
+    });
+
+    res.json({ success: true, candidate: updated.cand, pc: updated.updatedPc });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/release-pc', async (req, res, next) => {
+  try {
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      include: { pc: { select: { id: true, code: true } } },
+    });
+    if (!candidate) throw new AppError(404, 'Candidate not found');
+
+    if (candidate.pc) {
+      await prisma.pc.update({
+        where: { id: candidate.pc.id },
+        data: { candidateId: null, status: 'FREE' },
+      });
+    }
+    const updated = await prisma.candidate.update({
+      where: { id: candidate.id },
+      data: { pc: { disconnect: true } },
+      include: { pc: true },
+    });
+    res.json({ success: true, candidate: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

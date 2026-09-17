@@ -1,0 +1,35 @@
+{
+  "meta": { "source": "sample", "total": 1 },
+  "questions": [
+    {
+      "number": 1,
+      "pattern": "A",
+      "category": "Traffic signs",
+      "image": "images/q001.png",
+      "answer": "A",
+      "langs": {
+        "en": {
+          "text": "What does this sign mean?",
+          "optionA": "Stop",
+          "optionB": "Give way",
+          "optionC": "No entry",
+          "optionD": "Parking"
+        },
+        "fr": {
+          "text": "Que signifie ce panneau ?",
+          "optionA": "Stop",
+          "optionB": "Céder le passage",
+          "optionC": "Sens interdit",
+          "optionD": "Stationnement"
+        },
+        "ki": {
+          "text": "Iki kimenyetso gisobanura iki?",
+          "optionA": "Hagarara",
+          "optionB": "Mutanga umurongo",
+          "optionC": "Ntabinjiramo",
+          "optionD": "Pakingi"
+        }
+      }
+    }
+  ]
+}
