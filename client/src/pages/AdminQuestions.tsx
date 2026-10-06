@@ -12,9 +12,17 @@ interface Row extends Question {
 
 interface EditForm {
   number: number;
+  pattern: string;
   category: string;
   correctLetter: '' | 'A' | 'B' | 'C' | 'D';
+  imagePath: string | null;
+  optionImageA: string | null;
+  optionImageB: string | null;
+  optionImageC: string | null;
+  optionImageD: string | null;
   contents: (QuestionContent & { _editing?: boolean })[];
+  _newImage?: File | null;
+  _optFiles?: Partial<Record<'A' | 'B' | 'C' | 'D', File>>;
 }
 
 export default function AdminQuestions() {
@@ -33,17 +41,30 @@ export default function AdminQuestions() {
   const [form, setForm] = useState<EditForm | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const imageFileRef = useRef<HTMLInputElement>(null);
+  const optImageFileRef = useRef<HTMLInputElement>(null);
+  const optSlotRef = useRef<'A' | 'B' | 'C' | 'D' | null>(null);
 
   const openEdit = (q: Row) => {
     setEditing(q);
     setEditError('');
     setForm({
       number: q.number,
+      pattern: q.pattern ?? '',
       category: q.category ?? '',
       correctLetter: q.correctLetter ?? '',
+      imagePath: q.imagePath ?? null,
+      optionImageA: q.optionImageA ?? null,
+      optionImageB: q.optionImageB ?? null,
+      optionImageC: q.optionImageC ?? null,
+      optionImageD: q.optionImageD ?? null,
       contents: q.contents.map((c) => ({ ...c })),
+      _newImage: null,
+      _optFiles: {},
     });
   };
+
+  const optKey = (l: 'A' | 'B' | 'C' | 'D') => `optionImage${l}` as const;
 
   const setContent = (lang: string, key: 'text' | 'optionA' | 'optionB' | 'optionC' | 'optionD', value: string) => {
     setForm((f) => (f ? { ...f, contents: f.contents.map((c) => (c.lang === lang ? { ...c, [key]: value } : c)) } : f));
@@ -54,10 +75,34 @@ export default function AdminQuestions() {
     setEditSaving(true);
     setEditError('');
     try {
+      // Upload a newly chosen main image and per-option images first; the
+      // returned paths are saved with the rest of the question.
+      const imagePath = form._newImage
+        ? (await api.questionImage(token, editing.id, form._newImage)).imagePath ?? null
+        : form.imagePath;
+      const optPaths: Record<'A' | 'B' | 'C' | 'D', string | null> = {
+        A: form.optionImageA,
+        B: form.optionImageB,
+        C: form.optionImageC,
+        D: form.optionImageD,
+      };
+      for (const l of ['A', 'B', 'C', 'D'] as const) {
+        const f = form._optFiles?.[l];
+        if (f) {
+          const up = await api.questionImage(token, editing.id, f, l);
+          optPaths[l] = up.imagePath ?? null;
+        }
+      }
       await api.updateQuestion(token, editing.id, {
         number: form.number,
+        pattern: form.pattern.trim() || null,
         category: form.category.trim() || null,
         correctLetter: form.correctLetter || null,
+        imagePath,
+        optionImageA: optPaths.A,
+        optionImageB: optPaths.B,
+        optionImageC: optPaths.C,
+        optionImageD: optPaths.D,
         contents: form.contents.map((c) => ({
           lang: c.lang,
           text: c.text,
@@ -78,7 +123,7 @@ export default function AdminQuestions() {
   };
 
   const remove = async (q: Row) => {
-    if (!window.confirm(`Delete question ${q.number}?`)) return;
+    if (!window.confirm(t('admin.questionDelete').replace('{num}', String(q.number)))) return;
     setError('');
     try {
       await api.deleteQuestion(token, q.id);
@@ -148,7 +193,7 @@ export default function AdminQuestions() {
         <div>
           <h1 className="text-2xl font-bold text-gray-900">{t('admin.questions')}</h1>
           <p className="text-sm text-gray-500">
-            {counts.total} {t('common.total')} · {counts.withImage} with images
+            {counts.total} {t('common.total')} · {counts.withImage} {t('common.withImages')}
           </p>
         </div>
         <div className="flex gap-2">
@@ -161,7 +206,7 @@ export default function AdminQuestions() {
           <input ref={fileRef} type="file" accept="application/json" className="hidden"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImport(f); e.target.value = ''; }} />
           <button className="btn-secondary" onClick={() => fileRef.current?.click()} disabled={importing}>
-            {importing ? t('common.loading') : 'Import JSON'}
+            {importing ? t('common.loading') : t('admin.q.import')}
           </button>
         </div>
       </div>
@@ -212,7 +257,7 @@ export default function AdminQuestions() {
 
       <div className="flex items-center gap-2 mt-4">
         <button className="btn-secondary !py-1 text-xs" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>←</button>
-        <span className="text-sm text-gray-600">Page {page}</span>
+        <span className="text-sm text-gray-600">{t('common.page')} {page}</span>
         <button className="btn-secondary !py-1 text-xs" disabled={page * 50 >= total} onClick={() => setPage((p) => p + 1)}>→</button>
       </div>
 
@@ -222,12 +267,12 @@ export default function AdminQuestions() {
           <div className="bg-white rounded-xl w-full max-w-3xl max-h-[92vh] overflow-y-auto p-6" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-bold text-gray-900">{t('common.edit')} — Q{editing.number}</h3>
-              {editing.imagePath && <img src={editing.imagePath} alt="" className="h-14 w-20 object-contain border rounded" />}
+              <span className="text-xs font-mono text-gray-400">{form.pattern || '—'}</span>
             </div>
 
             <div className="grid grid-cols-12 gap-3 mb-4">
-              <div className="col-span-4">
-                <label className="label">Number</label>
+              <div className="col-span-3">
+                <label className="label">{t('admin.q.number')}</label>
                 <input
                   className="input"
                   type="number"
@@ -235,22 +280,31 @@ export default function AdminQuestions() {
                   onChange={(e) => setForm({ ...form, number: Number(e.target.value) })}
                 />
               </div>
-              <div className="col-span-4">
-                <label className="label">Correct answer</label>
+              <div className="col-span-3">
+                <label className="label">{t('admin.q.pattern')}</label>
+                <input
+                  className="input"
+                  value={form.pattern}
+                  placeholder="A4"
+                  onChange={(e) => setForm({ ...form, pattern: e.target.value })}
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="label">{t('admin.q.correct')}</label>
                 <select
                   className="input"
                   value={form.correctLetter}
                   onChange={(e) => setForm({ ...form, correctLetter: e.target.value as EditForm['correctLetter'] })}
                 >
-                  <option value="">— (none)</option>
+                  <option value="">— {t('common.none')}</option>
                   <option value="A">A</option>
                   <option value="B">B</option>
                   <option value="C">C</option>
                   <option value="D">D</option>
                 </select>
               </div>
-              <div className="col-span-4">
-                <label className="label">Category</label>
+              <div className="col-span-3">
+                <label className="label">{t('admin.q.category')}</label>
                 <input
                   className="input"
                   value={form.category}
@@ -259,10 +313,114 @@ export default function AdminQuestions() {
               </div>
             </div>
 
+            {/* Editable image */}
+            <div className="mb-5 border border-gray-200 rounded-lg p-3">
+              <p className="text-xs font-bold text-gray-500 mb-2 uppercase tracking-wide">{t('admin.q.image')}</p>
+              <div className="flex items-center gap-4 flex-wrap">
+                {form.imagePath || form._newImage ? (
+                  <img
+                    src={form._newImage ? URL.createObjectURL(form._newImage) : form.imagePath ?? undefined}
+                    alt=""
+                    className="h-20 w-28 object-contain border rounded bg-slate-50"
+                  />
+                ) : (
+                  <div className="h-20 w-28 rounded border border-dashed border-gray-300 flex items-center justify-center text-xs text-gray-400">
+                    {t('common.none')}
+                  </div>
+                )}
+                <div className="flex flex-col gap-2">
+                  <input
+                    ref={imageFileRef}
+                    type="file" accept="image/*" className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) setForm((cur) => (cur ? { ...cur, _newImage: f } : cur));
+                      e.target.value = '';
+                    }}
+                  />
+                  <button type="button" className="btn-secondary text-xs" onClick={() => imageFileRef.current?.click()}>
+                    {t('admin.q.imageChange')}
+                  </button>
+                  {form.imagePath && (
+                    <button
+                      type="button"
+                      className="btn-ghost !px-2 !py-1 text-xs !text-red-600"
+                      onClick={() => setForm((cur) => (cur ? { ...cur, imagePath: null, _newImage: null } : cur))}
+                    >
+                      {t('admin.q.imageRemove')}
+                    </button>
+                  )}
+                  {form._newImage && <p className="text-[11px] text-gray-400">{form._newImage.name}</p>}
+                </div>
+              </div>
+            </div>
+
+            {/* Per-option images */}
+            <div className="mb-5 border border-gray-200 rounded-lg p-3">
+              <p className="text-xs font-bold text-gray-500 mb-3 uppercase tracking-wide">{t('admin.q.optionImages')}</p>
+              <input
+                ref={optImageFileRef}
+                type="file" accept="image/*" className="hidden"
+                onChange={(e) => {
+                  const l = optSlotRef.current;
+                  const f = e.target.files?.[0];
+                  if (l && f) {
+                    setForm((cur) => (cur ? { ...cur, _optFiles: { ...cur._optFiles, [l]: f } } : cur));
+                  }
+                  optSlotRef.current = null;
+                  e.target.value = '';
+                }}
+              />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {(['A', 'B', 'C', 'D'] as const).map((l) => {
+                  const base = form[optKey(l)];
+                  const pending = form._optFiles?.[l] ?? null;
+                  const preview = pending ? URL.createObjectURL(pending) : (base ?? null);
+                  return (
+                    <div key={l} className="rounded-lg border border-gray-200 p-2 flex flex-col items-center gap-2">
+                      <span className="h-6 w-6 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center font-bold text-xs">{l}</span>
+                      {preview ? (
+                        <img src={preview} alt="" className="h-14 w-full object-contain border rounded bg-slate-50" />
+                      ) : (
+                        <div className="h-14 w-full rounded border border-dashed border-gray-300 flex items-center justify-center text-[11px] text-gray-400">
+                          {t('common.none')}
+                        </div>
+                      )}
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          className="btn-secondary !px-2 !py-1 text-[11px]"
+                          onClick={() => {
+                            optSlotRef.current = l;
+                            optImageFileRef.current?.click();
+                          }}
+                        >
+                          {t('admin.q.imageChange')}
+                        </button>
+                        {(base || pending) && (
+                          <button
+                            type="button"
+                            className="btn-ghost !px-2 !py-1 text-[11px] !text-red-600"
+                            onClick={() =>
+                              setForm((cur) =>
+                                cur ? { ...cur, [optKey(l)]: null, _optFiles: { ...cur._optFiles, [l]: null } } : cur
+                              )
+                            }
+                          >
+                            {t('admin.q.imageRemove')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {form.contents.map((c) => (
               <div key={c.lang} className="mb-4 border border-gray-200 rounded-lg p-3">
                 <p className="text-xs font-bold text-gray-500 mb-2 uppercase tracking-wide">{c.lang}</p>
-                <label className="label">Text</label>
+                <label className="label">{t('admin.q.text')}</label>
                 <textarea
                   className="input !h-16 resize-y"
                   value={c.text}
@@ -271,7 +429,7 @@ export default function AdminQuestions() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2">
                   {(['optionA', 'optionB', 'optionC', 'optionD'] as const).map((k) => (
                     <div key={k}>
-                      <label className="label">{k.replace('option', 'Opt ')}</label>
+                      <label className="label">{t('admin.q.opt')}{k.replace('option', '')}</label>
                       <textarea
                         className="input !h-12 resize-y"
                         value={c[k]}

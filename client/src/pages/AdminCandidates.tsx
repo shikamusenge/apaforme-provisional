@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import Spinner from '../components/Spinner';
+import AssignModal from '../components/AssignModal';
 import type { Candidate, Pc } from '../api/types';
 
 const emptyForm = {
@@ -31,6 +32,7 @@ export default function AdminCandidates() {
   const [pcs, setPcs] = useState<Pc[]>([]);
   const [assignSel, setAssignSel] = useState<Record<string, string>>({});
   const [actingPc, setActingPc] = useState<string | null>(null);
+  const [assignDetail, setAssignDetail] = useState<string | null>(null);
   const refreshEvent = useCallback(() => window.dispatchEvent(new Event('admin:refresh')), []);
 
   const load = useCallback(async () => {
@@ -194,6 +196,9 @@ export default function AdminCandidates() {
                 <th className="px-4 py-3">{t('adm.col.nationalId')}</th>
                 <th className="px-4 py-3">{t('adm.col.lang')}</th>
                 <th className="px-4 py-3">{t('adm.col.pc')}</th>
+                <th className="px-4 py-3">{t('admin.assignCourse')}</th>
+                <th className="px-4 py-3">{t('admin.assignExam')}</th>
+                <th className="px-4 py-3">{t('admin.assignRules')}</th>
                 <th className="px-4 py-3">{t('adm.col.status')}</th>
                 <th className="px-4 py-3 text-right">{t('admin.actions')}</th>
               </tr>
@@ -258,7 +263,30 @@ export default function AdminCandidates() {
                       {c.status}
                     </span>
                   </td>
+                  <td className="px-4 py-2.5 text-gray-600">
+                    <span className="text-xs">
+                      {c.courseTitle ?? <span className="text-gray-300">—</span>}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-gray-600">
+                    {c.assignedExam ? (
+                      <span className="text-xs font-semibold text-brand-700">{c.assignedExam.title}</span>
+                    ) : (
+                      <span className="text-xs text-gray-300">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-gray-600 whitespace-nowrap">
+                    <span className="text-xs">
+                      {c.maxTrials ? `${c.maxTrials} ${t('admin.trialsCard')}` : ''}
+                      {c.maxTrials && c.durationMinutes ? ' · ' : ''}
+                      {c.durationMinutes ? `${c.durationMinutes} min` : ''}
+                      {!c.maxTrials && !c.durationMinutes && <span className="text-gray-300">—</span>}
+                    </span>
+                  </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => setAssignDetail(c.id)}>
+                      {t('admin.assignTitle')}
+                    </button>
                     <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => openEdit(c)}>{t('common.edit')}</button>
                     <button className="btn-ghost !px-2 !py-1 text-xs !text-red-600" onClick={() => void remove(c)} disabled={!!c.pc}>
                       {t('common.delete')}
@@ -274,9 +302,22 @@ export default function AdminCandidates() {
       {/* Pagination */}
       <div className="flex items-center gap-2 mt-4">
         <button className="btn-secondary !py-1 text-xs" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>←</button>
-        <span className="text-sm text-gray-600">Page {page}</span>
+        <span className="text-sm text-gray-600">{t('common.page')} {page}</span>
         <button className="btn-secondary !py-1 text-xs" disabled={page * 20 >= total} onClick={() => setPage((p) => p + 1)}>→</button>
       </div>
+
+      {/* Course / exam / rules editor */}
+      {assignDetail && (
+        <AssignModal
+          mode="editCandidate"
+          candidate={rows.find((c) => c.id === assignDetail) ?? null}
+          onClose={() => setAssignDetail(null)}
+          onSaved={async () => {
+            await load();
+            refreshEvent();
+          }}
+        />
+      )}
 
       {/* Create/Edit modal */}
       {modalOpen && (
@@ -288,23 +329,23 @@ export default function AdminCandidates() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
-                <label className="label">National ID *</label>
+                <label className="label">{t('admin.cand.nationalId')}</label>
                 <input className="input" value={form.nationalId} onChange={(e) => setForm({ ...form, nationalId: e.target.value })} />
               </div>
               <div>
-                <label className="label">First name *</label>
+                <label className="label">{t('admin.cand.firstName')}</label>
                 <input className="input" value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
               </div>
               <div>
-                <label className="label">Last name *</label>
+                <label className="label">{t('admin.cand.lastName')}</label>
                 <input className="input" value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
               </div>
               <div className="col-span-2">
-                <label className="label">Middle name</label>
+                <label className="label">{t('admin.cand.middleName')}</label>
                 <input className="input" value={form.middleName} onChange={(e) => setForm({ ...form, middleName: e.target.value })} />
               </div>
               <div className="col-span-2">
-                <label className="label">Preferred language</label>
+                <label className="label">{t('admin.cand.preferredLang')}</label>
                 <select
                   className="input"
                   value={form.preferredLang}
@@ -316,12 +357,12 @@ export default function AdminCandidates() {
                 </select>
               </div>
               <div className="col-span-2">
-                <label className="label">Photo</label>
+                <label className="label">{t('admin.cand.photo')}</label>
                 <div className="flex items-center gap-3">
                   <input ref={fileRef} type="file" accept="image/*" className="hidden"
                     onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)} />
                   <button type="button" className="btn-secondary text-xs" onClick={() => fileRef.current?.click()}>
-                    {photoFile ? photoFile.name : 'Choose photo…'}
+                    {photoFile ? photoFile.name : t('admin.cand.choosePhoto')}
                   </button>
                   {(photoFile || form.photoPath) && (
                     <img

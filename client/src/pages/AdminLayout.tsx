@@ -3,6 +3,7 @@ import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import { io } from 'socket.io-client';
+import LanguageSwitcher from '../components/LanguageSwitcher';
 
 export default function AdminLayout() {
   const { t } = useI18n();
@@ -40,6 +41,8 @@ export default function AdminLayout() {
     { to: '/admin/pcs', label: t('admin.pcs'), icon: '🖥' },
     { to: '/admin/questions', label: t('admin.questions'), icon: '❓' },
     { to: '/admin/exams', label: t('admin.exams'), icon: '📝' },
+    { to: '/admin/lessons', label: t('admin.lesson.nav'), icon: '🎓' },
+    { to: '/admin/courses', label: t('admin.course.nav'), icon: '📚' },
   ];
 
   const logout = () => {
@@ -79,6 +82,7 @@ export default function AdminLayout() {
         </nav>
 
         <div className="px-4 py-4 border-t border-slate-700 text-sm">
+          <LanguageSwitcher dark className="!mb-4" />
           <div className="flex items-center gap-2 mb-3">
             <span className={`h-2 w-2 rounded-full ${liveDot ? 'bg-emerald-400' : 'bg-red-400'}`} />
             <span className="text-slate-300">{liveDot ? 'Live' : 'Offline'}</span>

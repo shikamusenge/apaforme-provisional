@@ -14,7 +14,20 @@ router.get('/', async (_req, res, next) => {
     const [pcs, sessions] = await Promise.all([
       prisma.pc.findMany({
         orderBy: { code: 'asc' },
-        include: { candidate: { select: { id: true, firstName: true, lastName: true, photoPath: true } } },
+        include: {
+          candidate: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              photoPath: true,
+              maxTrials: true,
+              durationMinutes: true,
+              course: { select: { id: true, code: true, titles: true } },
+              assignedExam: { select: { id: true, title: true, status: true } },
+            },
+          },
+        },
       }),
       prisma.examSession.findMany({
         include: {
@@ -47,7 +60,16 @@ router.get('/', async (_req, res, next) => {
         code: pc.code,
         name: pc.name,
         status: pc.status,
-        candidate: pc.candidate,
+        candidate: pc.candidate
+          ? {
+              ...pc.candidate,
+              courseTitle: pc.candidate.course
+                ? (pc.candidate.course.titles.find((x) => x.lang === 'EN')?.title ??
+                  pc.candidate.course.titles[0]?.title ??
+                  pc.candidate.course.code)
+                : null,
+            }
+          : null,
         lastActiveAt: pc.lastActiveAt,
         activeSession: active
           ? {

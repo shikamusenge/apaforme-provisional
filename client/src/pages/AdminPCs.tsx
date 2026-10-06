@@ -62,7 +62,7 @@ export default function AdminPCs() {
   };
 
   const remove = async (pc: Pc) => {
-    if (!window.confirm(`Delete station ${pc.code}?`)) return;
+    if (!window.confirm(t('admin.pcDelete').replace('{code}', pc.code))) return;
     try {
       await api.deletePc(token, pc.id);
       await load();
@@ -79,19 +79,19 @@ export default function AdminPCs() {
 
       <div className="grid md:grid-cols-2 gap-4 mb-6">
         <div className="card p-4">
-          <h3 className="font-semibold text-gray-800 mb-2">Add single station</h3>
+          <h3 className="font-semibold text-gray-800 mb-2">{t('admin.pc.addSingle')}</h3>
           <div className="flex gap-2">
             <input className="input font-mono uppercase" placeholder="PC-01" value={single}
               onChange={(e) => setSingle(e.target.value.toUpperCase())} />
-            <button className="btn-primary shrink-0" onClick={() => void addSingle()} disabled={busy || !single.trim()}>+ Add</button>
+            <button className="btn-primary shrink-0" onClick={() => void addSingle()} disabled={busy || !single.trim()}>+ {t('common.add')}</button>
           </div>
         </div>
         <div className="card p-4">
-          <h3 className="font-semibold text-gray-800 mb-2">Add many stations</h3>
+          <h3 className="font-semibold text-gray-800 mb-2">{t('admin.pc.addMany')}</h3>
           <textarea className="input !min-h-[60px] font-mono text-xs" placeholder={"PC-01, PC-02, PC-03 ..."} value={bulkText}
             onChange={(e) => setBulkText(e.target.value)} />
           <button className="btn-primary mt-2" onClick={() => void addBulk()} disabled={busy}>
-            Register {bulkText.split(/[\n,;\s]+/).filter(Boolean).length || ''} stations
+            {t('admin.pc.register').replace('{n}', String(bulkText.split(/[\n,;\s]+/).filter(Boolean).length))}
           </button>
         </div>
       </div>

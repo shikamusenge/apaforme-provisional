@@ -1,5 +1,19 @@
 export type LangCode = 'KI' | 'EN' | 'FR';
 
+export interface CourseRef {
+  id: string;
+  code: string;
+  title?: string;
+}
+
+/** What an admin picks when assigning: an optional course and an optional exam. */
+export interface Assignment {
+  maxTrials?: number | null;
+  durationMinutes?: number | null;
+  courseId?: string | null;
+  examId?: string | null;
+}
+
 export interface Candidate {
   id: string;
   nationalId: string;
@@ -9,6 +23,15 @@ export interface Candidate {
   photoPath?: string | null;
   preferredLang: LangCode;
   status: 'ACTIVE' | 'BLOCKED';
+  maxTrials?: number | null;
+  durationMinutes?: number | null;
+  assignedAt?: string | null;
+  courseId?: string | null;
+  assignedExamId?: string | null;
+  /** Flattened for display; mirrors course.code when no title is set. */
+  courseTitle?: string | null;
+  course?: (CourseRef & { titles: { lang: LangCode; title: string }[] }) | null;
+  assignedExam?: { id: string; title: string; status: string; numQuestions: number; timerMinutes: number; passPercent: number } | null;
   pc?: { id: string; code: string; name?: string | null } | null;
 }
 
@@ -37,7 +60,14 @@ export interface Question {
   pattern?: string | null;
   category?: string | null;
   imagePath?: string | null;
+  optionImageA?: string | null;
+  optionImageB?: string | null;
+  optionImageC?: string | null;
+  optionImageD?: string | null;
   correctLetter: 'A' | 'B' | 'C' | 'D' | null;
+  /** True when the question belongs to a single exam instead of the shared bank. */
+  isCustom?: boolean;
+  customExamId?: string | null;
   contents: QuestionContent[];
 }
 
@@ -51,7 +81,9 @@ export interface Exam {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   status: 'DRAFT' | 'ACTIVE' | 'CLOSED';
-  _count?: { sessions: number; questions: number; examResults: number };
+  courseId?: string | null;
+  courseTitle?: string | null;
+  _count?: { sessions: number; questions: number; customQuestions?: number; finishedSessions?: number };
 }
 
 export interface LocalizedText {
@@ -60,12 +92,17 @@ export interface LocalizedText {
   ki: string;
 }
 
+export type OptionImages = { A: string | null; B: string | null; C: string | null; D: string | null };
+
 export interface ExamQuestionPayload {
   id: string;
   number: number;
   imagePath?: string | null;
+  /** Present in lesson practice quizzes (instant feedback); not sent to the PC exam. */
+  correctLetter?: 'A' | 'B' | 'C' | 'D' | null;
   text: LocalizedText;
   options: { A: LocalizedText; B: LocalizedText; C: LocalizedText; D: LocalizedText };
+  optionImages?: OptionImages | null;
   selected?: ('A' | 'B' | 'C' | 'D') | null;
 }
 
@@ -86,12 +123,14 @@ export interface SessionPayload {
     passPercent: number;
     shuffleOptions: boolean;
   };
-  candidate: Pick<Candidate, 'id' | 'firstName' | 'lastName' | 'middleName' | 'photoPath'>;
+  candidate: Pick<Candidate, 'id' | 'firstName' | 'lastName' | 'middleName' | 'nationalId' | 'photoPath' | 'preferredLang'>;
   questions: ExamQuestionPayload[];
 }
 
 export interface ExamResult {
   id: string;
+  sessionId: string;
+  attemptNo: number;
   totalQuestions: number;
   correctCount: number;
   wrongCount: number;
@@ -104,7 +143,262 @@ export interface ExamResult {
     name: string;
     nationalId: string;
     photoPath?: string | null;
+    preferredLang?: LangCode;
   };
   pcCode?: string | null;
   durationSecs?: number | null;
 }
+
+export interface SessionReviewItem {
+  number: number;
+  imagePath?: string | null;
+  text: LocalizedText;
+  options: { A: LocalizedText; B: LocalizedText; C: LocalizedText; D: LocalizedText };
+  optionImages?: OptionImages | null;
+  correctLetter: 'A' | 'B' | 'C' | 'D' | null;
+  selectedLetter: 'A' | 'B' | 'C' | 'D' | null;
+  isCorrect: boolean | null;
+}
+
+export interface SessionReview {
+  session: {
+    id: string;
+    status: string;
+    startedAt?: string | null;
+    endedAt?: string | null;
+    timeRemaining?: number | null;
+    createdAt: string;
+  };
+  exam: { id: string; title: string; passPercent: number; timerMinutes: number };
+  candidate: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    middleName?: string | null;
+    nationalId: string;
+    photoPath?: string | null;
+    preferredLang: LangCode;
+  };
+  pc: { id: string; code: string } | null;
+  result: {
+    id: string;
+    scorePercent: number;
+    passed: boolean;
+    correctCount: number;
+    wrongCount: number;
+    unansweredCount: number;
+    totalQuestions: number;
+    awardedAt: string;
+  } | null;
+  answers: SessionReviewItem[];
+}
+
+// ---------- Lessons ----------
+export type LessonStatus = 'DRAFT' | 'PUBLISHED';
+
+export interface LessonSummary {
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  title: string;
+  summary: string;
+  blockCount: number;
+  quizCount: number;
+}
+
+export interface LessonBlockPayload {
+  id: string;
+  order: number;
+  imagePath?: string | null;
+  videoPath?: string | null;
+  heading: string;
+  body: string;
+  videoUrl: string | null;
+}
+
+export interface LessonDetail extends LessonSummary {
+  blocks: LessonBlockPayload[];
+  /** Practice questions picked from the bank; correctLetter enables instant feedback. */
+  quiz: ExamQuestionPayload[];
+}
+
+// ---------- E-learning (student course dashboard) ----------
+
+/** One student's saved standing on one lesson, as maintained by the server. */
+export interface LearnProgress {
+  contentRead: boolean;
+  answeredCount: number;
+  correctCount: number;
+  quizCount: number;
+  bestPercent: number | null;
+  lastPercent: number | null;
+  quizAttempts: number;
+  completedAt: string | null;
+  /** 0–100: half content read, half exercise answered. */
+  percent: number;
+}
+
+export interface LearnLessonSummary {
+  position: number;
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  title: string;
+  summary: string;
+  blockCount: number;
+  quizCount: number;
+  progress: LearnProgress;
+}
+
+export interface LearnCourse {
+  id: string;
+  code: string;
+  category?: string | null;
+  title: string;
+  summary: string;
+  lessons: LearnLessonSummary[];
+  exams: { id: string; title: string; numQuestions: number; timerMinutes: number; passPercent: number }[];
+  stats: { lessonCount: number; lessonsRead: number; exercisesDone: number; percent: number };
+}
+
+/** A lesson as the student sees it: content, exercise (with saved picks) + progress. */
+export interface LearnLessonDetail {
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  title: string;
+  summary: string;
+  blocks: LessonBlockPayload[];
+  quiz: ExamQuestionPayload[];
+  progress: LearnProgress;
+}
+
+export interface LessonTitleRow {
+  lang: 'KI' | 'EN' | 'FR';
+  title: string;
+  summary: string;
+}
+export interface LessonBlockContentRow {
+  lang: 'KI' | 'EN' | 'FR';
+  heading: string;
+  body: string;
+  videoUrl: string;
+}
+
+export interface LessonBlockRow {
+  /** Absent for blocks added in the editor that have not been saved yet. */
+  id?: string;
+  order: number;
+  imagePath: string | null;
+  videoPath: string | null;
+  contents: LessonBlockContentRow[];
+}
+
+export interface AdminLessonSummary {
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  order: number;
+  status: LessonStatus;
+  titleEn: string;
+  titleKi: string;
+  titleFr: string;
+  blockCount: number;
+  quizCount: number;
+}
+
+// ---------- Courses ----------
+export type CourseStatus = 'DRAFT' | 'PUBLISHED';
+
+export interface CourseTitleRow {
+  lang: LangCode;
+  title: string;
+  summary: string;
+}
+
+export interface AdminCourseSummary {
+  id: string;
+  code: string;
+  category?: string | null;
+  status: CourseStatus;
+  order: number;
+  titleEn: string;
+  titleKi: string;
+  titleFr: string;
+  lessonCount: number;
+  examCount: number;
+  candidateCount: number;
+}
+
+/** A lesson as nested inside course lesson links (raw row; titles joined separately). */
+export interface LessonRow {
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  order: number;
+  status: LessonStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** A lesson as it appears inside a course, with its title already resolved. */
+export interface CourseLessonRef {
+  id: string;
+  slug: string;
+  category?: string | null;
+  coverPath?: string | null;
+  status: string;
+  title: string;
+  summary: string;
+}
+
+export interface AdminCourseDetail {
+  id: string;
+  code: string;
+  category?: string | null;
+  status: CourseStatus;
+  order: number;
+  titles: { lang: LangCode; title: string; summary: string | null }[];
+  lessonLinks: { id: string; order: number; lesson: LessonRow & { titles: { lang: LangCode; title: string; summary: string | null }[] } }[];
+  exams: Exam[];
+  candidates: Pick<Candidate, 'id' | 'nationalId' | 'firstName' | 'lastName' | 'photoPath' | 'assignedExamId'>[];
+}
+
+/** The exam's question set: bank picks plus questions written for this exam. */
+export interface ExamQuestionSet {
+  selected: Question[];
+  custom: Question[];
+  customCount: number;
+}
+
+// ---------- Live monitor (admin dashboard) ----------
+
+export interface MonitorSummary {
+  totalPcs: number;
+  busyPcs: number;
+  freePcs: number;
+  totalSessions: number;
+  activeSessions: number;
+  finishedSessions: number;
+}
+
+export type MonitorPc = Pc & {
+  candidate?: (Pick<
+    Candidate,
+    'id' | 'firstName' | 'lastName' | 'photoPath' | 'maxTrials' | 'durationMinutes' | 'courseTitle'
+  > & {
+    assignedExam: { id: string; title: string; status: string } | null;
+  }) | null;
+  activeSession?: { id: string; examTitle: string; startedAt?: string | null; timeRemaining?: number | null } | null;
+  lastResult?: {
+    id: string;
+    examTitle: string;
+    endedAt?: string | null;
+    result: { passed: boolean; scorePercent: number; correctCount: number; totalQuestions: number } | null;
+  } | null;
+};

@@ -2,14 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import Spinner from '../components/Spinner';
-import type { Candidate, Pc } from '../api/types';
+import AssignModal from '../components/AssignModal';
+import type { MonitorPc, MonitorSummary } from '../api/types';
 
 interface MonitorData {
-  summary: { totalPcs: number; busyPcs: number; freePcs: number; totalSessions: number; activeSessions: number; finishedSessions: number };
-  grid: (Pc & {
-    activeSession?: { id: string; examTitle: string; startedAt?: string | null; timeRemaining?: number | null } | null;
-    lastResult?: { id: string; examTitle: string; endedAt?: string | null; result: { passed: boolean; scorePercent: number; correctCount: number; totalQuestions: number } | null } | null;
-  })[];
+  summary: MonitorSummary;
+  grid: MonitorPc[];
 }
 
 export default function AdminDashboard() {
@@ -18,8 +16,6 @@ export default function AdminDashboard() {
   const [data, setData] = useState<MonitorData | null>(null);
   const [error, setError] = useState('');
   const [assignOpen, setAssignOpen] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const [candsLoading, setCandsLoading] = useState(false);
   const [acting, setActing] = useState<string | null>(null);
   const mounted = useRef(true);
 
@@ -27,7 +23,7 @@ export default function AdminDashboard() {
     try {
       const res = await api.monitor(token);
       if (mounted.current) {
-        setData(res.data as MonitorData);
+        setData(res.data);
         setError('');
       }
     } catch (e) {
@@ -49,28 +45,7 @@ export default function AdminDashboard() {
 
   const openAssign = async (pcId: string) => {
     setAssignOpen(pcId);
-    setCandsLoading(true);
-    try {
-      const res = await api.listCandidates(token, '?perPage=100&status=ACTIVE');
-      setCandidates((res.data as Candidate[]).filter((c) => !c.pc));
-    } catch {
-      /* ignore */
-    } finally {
-      setCandsLoading(false);
-    }
-  };
-
-  const assignCandidate = async (pcId: string, candidateId: string) => {
-    setActing(candidateId);
-    try {
-      await api.assignPc(token, candidateId, pcId);
-      setAssignOpen(null);
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setActing(null);
-    }
+    setError('');
   };
 
   const releasePc = async (candidateId: string) => {
@@ -87,22 +62,22 @@ export default function AdminDashboard() {
 
   if (!data) return error ? <ErrorBox msg={error} /> : <Spinner label={t('common.loading')} />;
 
-  const s = data.summary as MonitorData['summary'];
+  const s = data.summary as MonitorSummary;
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-5">
         <h1 className="text-2xl font-bold text-gray-900">{t('admin.monitor')}</h1>
-        <button className="btn-secondary" onClick={load}>↻ Refresh</button>
+        <button className="btn-secondary" onClick={load}>↻ {t('admin.refresh')}</button>
       </div>
 
       {/* Summary */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
-        <SummaryCard label={t('common.total')} value={s.totalPcs} color="text-slate-800" sub="stations" />
-        <SummaryCard label={t('common.free')} value={s.freePcs} color="text-emerald-600" sub="stations" />
-        <SummaryCard label={t('common.busy')} value={s.busyPcs} color="text-amber-600" sub="stations" />
-        <SummaryCard label={t('admin.inProgress')} value={s.activeSessions} color="text-brand-600" sub="exams" />
-        <SummaryCard label={t('admin.finished')} value={s.finishedSessions} color="text-violet-600" sub="exams" />
+        <SummaryCard label={t('common.total')} value={s.totalPcs} color="text-slate-800" sub={t('admin.unitStations')} />
+        <SummaryCard label={t('common.free')} value={s.freePcs} color="text-emerald-600" sub={t('admin.unitStations')} />
+        <SummaryCard label={t('common.busy')} value={s.busyPcs} color="text-amber-600" sub={t('admin.unitStations')} />
+        <SummaryCard label={t('admin.inProgress')} value={s.activeSessions} color="text-brand-600" sub={t('admin.unitExams')} />
+        <SummaryCard label={t('admin.finished')} value={s.finishedSessions} color="text-violet-600" sub={t('admin.unitExams')} />
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
@@ -142,6 +117,19 @@ export default function AdminDashboard() {
                     {pc.candidate.firstName} {pc.candidate.lastName}
                   </p>
                   <p className="text-[10px] text-gray-500">ID {pc.candidate.id?.slice(0, 6)}</p>
+                  {(pc.candidate.maxTrials || pc.candidate.durationMinutes) && (
+                    <p className="text-[10px] text-brand-600 font-semibold">
+                      {pc.candidate.maxTrials ? `${pc.candidate.maxTrials} ${t('admin.trialsCard')}` : ''}
+                      {pc.candidate.maxTrials && pc.candidate.durationMinutes ? ' · ' : ''}
+                      {pc.candidate.durationMinutes ? `${pc.candidate.durationMinutes} min` : ''}
+                    </p>
+                  )}
+                  {(pc.candidate.courseTitle || pc.candidate.assignedExam) && (
+                    <p className="text-[10px] text-gray-500 truncate">
+                      {pc.candidate.courseTitle ?? t('admin.assignNoCourse')}
+                      {pc.candidate.assignedExam ? ` → ${pc.candidate.assignedExam.title}` : ''}
+                    </p>
+                  )}
                 </div>
               </div>
             ) : (
@@ -166,20 +154,30 @@ export default function AdminDashboard() {
 
             <div className="flex gap-2">
               {pc.candidate ? (
-                <button
-                  className="btn-ghost !px-2 !py-1 text-xs"
-                  onClick={() => void releasePc(pc.candidate!.id)}
-                  disabled={acting !== null}
-                >
-                  Release
-                </button>
+                <>
+                  <button
+                    className="btn-ghost !px-2 !py-1 text-xs"
+                    onClick={() => void releasePc(pc.candidate!.id)}
+                    disabled={acting !== null}
+                  >
+                    {t('common.release')}
+                  </button>
+                  <button
+                    className="btn-primary !px-2 !py-1 text-xs"
+                    onClick={() => void openAssign(pc.id)}
+                    disabled={acting !== null}
+                    title={t('admin.reassign')}
+                  >
+                    {t('common.assign')}
+                  </button>
+                </>
               ) : (
                 <button
                   className="btn-primary !px-2 !py-1 text-xs"
                   onClick={() => void openAssign(pc.id)}
                   disabled={acting !== null}
                 >
-                  + Assign
+                  + {t('common.assign')}
                 </button>
               )}
             </div>
@@ -189,42 +187,13 @@ export default function AdminDashboard() {
 
       {/* Assign modal */}
       {assignOpen && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" onClick={() => setAssignOpen(null)}>
-          <div className="bg-white rounded-xl w-full max-w-md max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-4 border-b">
-              <h3 className="font-bold text-gray-900">Assign candidate</h3>
-              <p className="text-xs text-gray-500">Station {assignOpen}</p>
-            </div>
-            <div className="overflow-y-auto p-3 flex-1">
-              {candsLoading ? (
-                <Spinner />
-              ) : candidates.length === 0 ? (
-                <p className="text-sm text-gray-500 py-6 text-center">All candidates are assigned. Register new candidates first.</p>
-              ) : (
-                candidates.map((c) => (
-                  <button
-                    key={c.id}
-                    onClick={() => void assignCandidate(assignOpen, c.id)}
-                    disabled={acting === c.id}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-brand-50 text-left"
-                  >
-                    <div className="h-9 w-9 rounded-full bg-gray-100 flex items-center justify-center font-bold text-gray-600 shrink-0">
-                      {c.firstName[0]}{c.lastName[0]}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-gray-800 truncate">{c.firstName} {c.lastName}</p>
-                      <p className="text-[11px] text-gray-500">{c.nationalId}</p>
-                    </div>
-                    <span className="text-brand-600 font-bold text-sm">{acting === c.id ? '…' : '→'}</span>
-                  </button>
-                ))
-              )}
-            </div>
-            <div className="px-5 py-3 border-t flex justify-end">
-              <button className="btn-secondary" onClick={() => setAssignOpen(null)}>{t('common.cancel')}</button>
-            </div>
-          </div>
-        </div>
+        <AssignModal
+          mode="pickCandidate"
+          pcId={assignOpen}
+          candidate={data?.grid.find((g) => g.id === assignOpen)?.candidate ?? null}
+          onClose={() => setAssignOpen(null)}
+          onSaved={load}
+        />
       )}
     </div>
   );

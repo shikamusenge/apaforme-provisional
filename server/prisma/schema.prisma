@@ -15,6 +15,7 @@ datasource db {
 //   CandidateStatus: ACTIVE | BLOCKED
 //   ExamStatus:     DRAFT | ACTIVE | CLOSED
 //   AnswerLetter:   A | B | C | D
+//   CourseStatus:     DRAFT | PUBLISHED
 
 model Admin {
   id           String   @id @default(cuid())
@@ -50,10 +51,24 @@ model Candidate {
   preferredLang String          @default("KI") // KI | EN | FR
   status        String          @default("ACTIVE") // ACTIVE | BLOCKED
   pc            Pc?
+  // Per-assignment rules set at assign time: how many attempts this candidate
+  // is allowed on this assignment, and an optional exam-duration override.
+  maxTrials       Int? // null = unlimited attempts
+  durationMinutes Int? // null = use the exam's own timerMinutes
+  assignedAt      DateTime? // when the current assignment started — resets the attempt budget on re-assignment
+  // What the candidate is assigned to sit. `courseId` is the syllabus they are
+  // enrolled in; `assignedExamId` is the exam they are locked to (null = the
+  // station lets them pick any ACTIVE exam, as before).
+  course         Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  courseId       String?
+  assignedExam   Exam?   @relation("CandidateAssignedExam", fields: [assignedExamId], references: [id], onDelete: SetNull)
+  assignedExamId String?
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
 
-  sessions ExamSession[]
+  sessions     ExamSession[]
+  lessonProgress LessonProgress[]
+  quizAnswers    LessonQuizAnswer[]
 }
 
 // A question from the PDF bank. Correct answer stored as letter,
@@ -65,11 +80,99 @@ model Question {
   category      String? // Stopping, Parking, Signs, Signals...
   imagePath     String?
   correctLetter String? // A | B | C | D — null until filled in (source PDF gaps)
+  // Optional per-option illustrations (language-independent, like imagePath).
+  optionImageA  String?
+  optionImageB  String?
+  optionImageC  String?
+  optionImageD  String?
+  // Questions written by the admin inside one exam instead of picked from the
+  // PDF bank. `customExamId` is null for every bank/imported question.
+  isCustom      Boolean @default(false)
+  customExam    Exam?   @relation("ExamCustomQuestions", fields: [customExamId], references: [id], onDelete: Cascade)
+  customExamId  String?
   createdAt     DateTime @default(now())
 
-  contents  QuestionContent[]
-  examLinks ExamQuestion[]
-  answers   ExamAnswer[]
+  contents     QuestionContent[]
+  examLinks    ExamQuestion[]
+  answers      ExamAnswer[]
+  lessons      LessonQuizItem[]
+  lessonAnswers LessonQuizAnswer[]
+}
+
+// ---------- Lessons (theory material browsable at /lessons) ----------
+// A lesson holds ordered content blocks (text + optional image + optional
+// video) and an optional practice quiz whose questions are picked straight from
+// the question bank. Per-language text lives in the *Content/*Title tables,
+// mirroring how questions keep QuestionContent per language.
+
+model Lesson {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  category  String?
+  coverPath String? // cover illustration (shared across languages)
+  order     Int      @default(0)
+  status    String   @default("DRAFT") // DRAFT | PUBLISHED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  titles    LessonTitle[]
+  blocks    LessonBlock[]
+  quizItems LessonQuizItem[]
+  courses   CourseLesson[]
+
+  progress  LessonProgress[]
+  quizAnswers LessonQuizAnswer[]
+}
+
+model LessonTitle {
+  id       String @id @default(cuid())
+  lesson   Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId String
+  lang     String // KI | EN | FR
+  title    String
+  summary  String?
+
+  @@unique([lessonId, lang])
+}
+
+// One section of a lesson: shared media + per-language text.
+model LessonBlock {
+  id        String   @id @default(cuid())
+  lesson    Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId  String
+  order     Int      @default(0)
+  imagePath String? // illustration (language-independent)
+  videoPath String? // uploaded video file
+  createdAt DateTime @default(now())
+
+  contents LessonBlockContent[]
+
+  @@index([lessonId, order])
+}
+
+model LessonBlockContent {
+  id       String      @id @default(cuid())
+  block    LessonBlock @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  blockId  String
+  lang     String // KI | EN | FR
+  heading  String?
+  body     String?
+  videoUrl String? // external video (YouTube / Vimeo / direct file)
+
+  @@unique([blockId, lang])
+}
+
+// Practice quiz: questions reused from the bank, answered with instant feedback.
+model LessonQuizItem {
+  id         String   @id @default(cuid())
+  lesson     Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId   String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionId String
+  order      Int      @default(0)
+
+  @@unique([lessonId, questionId])
+  @@index([lessonId, order])
 }
 
 model QuestionContent {
@@ -86,6 +189,50 @@ model QuestionContent {
   @@unique([questionId, lang])
 }
 
+// ---------- Courses ----------
+// A course groups the theory material (lessons) and the exams a candidate is
+// enrolled in. Exams and lessons are reusable: an exam belongs to at most one
+// course, a lesson can appear in several.
+
+model Course {
+  id       String @id @default(cuid())
+  code     String @unique // short handle, e.g. "prov" — auto-derived from the title
+  category String?
+  status   String @default("DRAFT") // DRAFT | PUBLISHED
+  order    Int    @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  titles       CourseTitle[]
+  lessonLinks  CourseLesson[]
+  exams        Exam[]
+  candidates   Candidate[]
+}
+
+model CourseTitle {
+  id       String @id @default(cuid())
+  course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  courseId String
+  lang     String // KI | EN | FR
+  title    String
+  summary  String?
+
+  @@unique([courseId, lang])
+}
+
+// Which lessons make up a course, in display order.
+model CourseLesson {
+  id       String @id @default(cuid())
+  course   Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  courseId String
+  lesson   Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId String
+  order    Int    @default(0)
+
+  @@unique([courseId, lessonId])
+  @@index([courseId, order])
+}
+
 // An exam the admin configures (picks how many questions, timer, pass mark)
 model Exam {
   id               String        @id @default(cuid())
@@ -97,11 +244,15 @@ model Exam {
   shuffleQuestions Boolean       @default(true)
   shuffleOptions   Boolean       @default(true)
   status           String        @default("DRAFT") // DRAFT | ACTIVE | CLOSED
+  course           Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  courseId         String?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
-  questions ExamQuestion[]
-  sessions  ExamSession[]
+  questions       ExamQuestion[]
+  sessions        ExamSession[]
+  customQuestions Question[]       @relation("ExamCustomQuestions")
+  assignedTo      Candidate[]      @relation("CandidateAssignedExam")
 }
 
 // Which questions belong to an exam (optional; if empty, a random sample is used)
@@ -129,6 +280,7 @@ model ExamSession {
   startedAt       DateTime?
   endedAt         DateTime?
   timeRemaining   Int? // seconds left
+  durationMinutes Int? // effective duration for this attempt (assignment override, else exam timer)
   currentQuestion Int         @default(0)
   lastActiveAt    DateTime?
   createdAt       DateTime    @default(now())
@@ -164,4 +316,47 @@ model ExamResult {
   scorePercent    Float
   passed          Boolean
   awardedAt       DateTime    @default(now())
+}
+
+// ---------- E-learning progress ----------
+// One row per candidate per lesson: how far they got reading the content and
+// how they did on the practice exercise. Written only by the station (PC)
+// learning endpoints, shown on the course dashboard.
+
+model LessonProgress {
+  id           String   @id @default(cuid())
+  candidate    Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  candidateId  String
+  lesson       Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId     String
+  contentRead  Boolean  @default(false) // scrolled/marked the content as read
+  answeredCount Int     @default(0) // exercise questions currently answered
+  correctCount  Int     @default(0) // of those, how many are right
+  bestPercent  Float? // best score once every question has been answered
+  lastPercent  Float? // score of the most recent complete run
+  quizAttempts Int     @default(0) // +1 each time the exercise is reset/retried
+  completedAt  DateTime? // content read and exercise fully answered
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([candidateId, lessonId])
+}
+
+// The candidate's per-question answer inside one lesson's practice exercise.
+// Replacing the row on a new pick keeps "resume after refresh" trivial.
+model LessonQuizAnswer {
+  id             String          @id @default(cuid())
+  candidate      Candidate       @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  candidateId    String
+  lesson         Lesson          @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId       String
+  question       Question        @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  questionId     String
+  selectedLetter String? // A | B | C | D
+  isCorrect      Boolean?
+  answeredAt     DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([candidateId, lessonId, questionId])
 }

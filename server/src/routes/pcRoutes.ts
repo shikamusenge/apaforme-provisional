@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
-import type { IncomingHttpHeaders } from 'node:http';
 import { prisma } from '../lib/prisma.js';
 import { config } from '../config.js';
 import { AppError } from '../lib/errors.js';
+import { parsePcToken } from '../lib/pcAuth.js';
 import { validateBody } from '../middleware/validate.js';
 import { answerLetterOf, sampleQuestions, shuffle } from '../utils/helpers.js';
 
@@ -12,16 +12,47 @@ const router = Router();
 
 const pcLoginSchema = z.object({ code: z.string().min(1).max(64) });
 
-/** List exams the candidate can start right now (admin must have activated them). */
+/**
+ * List the exams the candidate can start right now. An exam assigned by the
+ * admin locks the station: that exam is the only one listed, even if other
+ * exams are ACTIVE. With no assignment the station keeps the free choice.
+ */
 router.get('/exams', async (req, res, next) => {
   try {
-    parsePcToken(req);
-    const exams = await prisma.exam.findMany({
-      where: { status: 'ACTIVE' },
-      select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true },
-      orderBy: { updatedAt: 'desc' },
+    const token = parsePcToken(req);
+    const pc = await prisma.pc.findUnique({
+      where: { code: token.pcCode },
+      select: { candidate: { select: { assignedExamId: true, courseId: true } } },
     });
-    res.json({ success: true, data: exams });
+    if (!pc) throw new AppError(401, 'PC not found');
+
+    const select = { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true } as const;
+    const orderBy = { updatedAt: 'desc' } as const;
+
+    if (pc.candidate?.assignedExamId) {
+      const [assigned] = await prisma.exam.findMany({
+        where: { id: pc.candidate.assignedExamId, status: 'ACTIVE' },
+        select,
+        take: 1,
+      });
+      res.json({ success: true, data: assigned ? [assigned] : [], locked: true });
+      return;
+    }
+
+    // A course on its own still locks the station: the candidate may only sit
+    // an exam that belongs to it.
+    if (pc.candidate?.courseId) {
+      const courseExams = await prisma.exam.findMany({
+        where: { courseId: pc.candidate.courseId, status: 'ACTIVE' },
+        select,
+        orderBy,
+      });
+      res.json({ success: true, data: courseExams, locked: true });
+      return;
+    }
+
+    const exams = await prisma.exam.findMany({ where: { status: 'ACTIVE' }, select, orderBy });
+    res.json({ success: true, data: exams, locked: false });
   } catch (err) {
     next(err);
   }
@@ -38,7 +69,20 @@ router.post('/login', validateBody((v) => pcLoginSchema.parse(v)), async (req, r
     const pc = await prisma.pc.findUnique({
       where: { code },
       include: {
-        candidate: { select: { id: true, firstName: true, lastName: true, middleName: true, photoPath: true, preferredLang: true } },
+        candidate: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            middleName: true,
+            photoPath: true,
+            preferredLang: true,
+            maxTrials: true,
+            durationMinutes: true,
+            courseId: true,
+            assignedExamId: true,
+          },
+        },
       },
     });
 
@@ -48,11 +92,36 @@ router.post('/login', validateBody((v) => pcLoginSchema.parse(v)), async (req, r
 
     await prisma.pc.update({ where: { id: pc.id }, data: { lastActiveAt: new Date() } });
 
+    // What the station screen shows above the exam list: the enrolled course
+    // and, when the admin locked one in, the single exam this PC may sit.
+    const assignment = pc.candidate
+      ? await prisma.candidate.findUnique({
+          where: { id: pc.candidate.id },
+          select: {
+            course: { select: { id: true, code: true, titles: true } },
+            assignedExam: {
+              select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true },
+            },
+          },
+        })
+      : null;
+
     res.json({
       success: true,
       token,
       pc: { code: pc.code, name: pc.name },
       candidate: pc.candidate,
+      course: assignment?.course
+        ? {
+            id: assignment.course.id,
+            code: assignment.course.code,
+            title:
+              assignment.course.titles.find((x) => x.lang === 'EN')?.title ??
+              assignment.course.titles[0]?.title ??
+              assignment.course.code,
+          }
+        : null,
+      assignedExam: assignment?.assignedExam ?? null,
     });
   } catch (err) {
     next(err);
@@ -69,10 +138,27 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
     const token = parsePcToken(req);
     const pc = await prisma.pc.findUnique({
       where: { code: token.pcCode },
-      include: { candidate: { select: { id: true, preferredLang: true } } },
+      include: {
+        candidate: {
+          select: {
+            id: true,
+            preferredLang: true,
+            maxTrials: true,
+            durationMinutes: true,
+            assignedAt: true,
+            assignedExamId: true,
+            courseId: true,
+          },
+        },
+      },
     });
     if (!pc) throw new AppError(401, 'PC not found');
     if (!pc.candidate) throw new AppError(400, 'No candidate is assigned to this PC yet.');
+
+    // The station is locked to the exam the admin assigned to this candidate.
+    if (pc.candidate.assignedExamId && pc.candidate.assignedExamId !== req.body.examId) {
+      throw new AppError(403, 'This candidate is assigned to a different exam.');
+    }
 
     const exam = await prisma.exam.findUnique({
       where: { id: req.body.examId },
@@ -80,6 +166,12 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
     });
     if (!exam) throw new AppError(404, 'Exam not found');
     if (exam.status !== 'ACTIVE') throw new AppError(400, 'This exam is not active.');
+
+    // A course-only assignment still narrows the station to that course's exams.
+    // (An assigned exam wins: the admin was explicit about which one to sit.)
+    if (!pc.candidate.assignedExamId && pc.candidate.courseId && exam.courseId !== pc.candidate.courseId) {
+      throw new AppError(403, 'This exam does not belong to the assigned course.');
+    }
 
     // Resume an in-progress attempt if one exists; otherwise a new attempt can
     // be started any time the candidate is still assigned to this PC (retakes
@@ -91,10 +183,51 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
     });
 
     if (existing && existing.status === 'STARTED') {
-      const payload = await buildExamResponse(existing.id);
-      res.json({ success: true, resumed: true, ...payload });
-      return;
+      const expired = await finishIfExpired(existing.id);
+      if (!expired) {
+        const payload = await buildExamResponse(existing.id);
+        res.json({ success: true, resumed: true, ...payload });
+        return;
+      }
+      // else: the previous attempt timed out and was auto-submitted —
+      // fall through and give the candidate a fresh attempt.
     }
+
+    // Attempt limit: the budget belongs to the current assignment, so
+    // re-assigning the candidate starts the count over. Only sessions created
+    // since the last assign-pc count toward the cap.
+    const attemptsMade = await prisma.examSession.count({
+      where: {
+        examId: exam.id,
+        candidateId: pc.candidate.id,
+        status: { in: ['STARTED', 'FINISHED', 'ABANDONED'] },
+        createdAt: pc.candidate.assignedAt ? { gte: pc.candidate.assignedAt } : undefined,
+      },
+    });
+    if (pc.candidate.maxTrials && attemptsMade >= pc.candidate.maxTrials) {
+      throw new AppError(
+        403,
+        `This candidate has reached the allowed limit of ${pc.candidate.maxTrials} attempt(s) on this exam.`,
+      );
+    }
+
+    // Lifetime window: "Attempts allowed" and "Duration (min)" each bound how
+    // long this assignment lives, independently. The attempt budget above is the
+    // count bound; when a duration was set it is also a hard wall measured from
+    // the moment of assignment, so the candidate cannot start another attempt
+    // once the window has passed. Leaving it empty means no time bound.
+    if (pc.candidate.durationMinutes && pc.candidate.assignedAt) {
+      const expiresAt = pc.candidate.assignedAt.getTime() + pc.candidate.durationMinutes * 60 * 1000;
+      if (Date.now() >= expiresAt) {
+        throw new AppError(
+          403,
+          `This assignment expired on ${new Date(expiresAt).toLocaleString()}. Ask the administrator to assign you again.`,
+        );
+      }
+    }
+
+    // The assignment may override the exam's own duration for this candidate.
+    const effectiveMinutes = pc.candidate.durationMinutes ?? exam.timerMinutes;
 
     // Build the question set for this run
     let questionIds: string[];
@@ -106,8 +239,10 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
       if (exam.shuffleQuestions) questionIds = shuffle(questionIds);
       if (questionIds.length > exam.numQuestions) questionIds = questionIds.slice(0, exam.numQuestions);
     } else {
+      // No explicit question set: sample the shared bank. Questions owned by
+      // another exam are excluded — they are only ever served to that exam.
       const all = await prisma.question.findMany({
-        where: { correctLetter: { not: null } },
+        where: { correctLetter: { not: null }, customExamId: null },
         select: { id: true },
       });
       questionIds = sampleQuestions(
@@ -128,7 +263,8 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
           pcId: pc.id,
           status: 'STARTED',
           startedAt: new Date(),
-          timeRemaining: exam.timerMinutes * 60,
+          durationMinutes: effectiveMinutes,
+          timeRemaining: effectiveMinutes * 60,
         },
       });
       sessionId = created.id;
@@ -145,7 +281,7 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
 
     await prisma.examSession.update({
       where: { id: sessionId },
-      data: { status: 'STARTED', startedAt: new Date(), timeRemaining: exam.timerMinutes * 60 },
+      data: { status: 'STARTED', startedAt: new Date(), durationMinutes: effectiveMinutes, timeRemaining: effectiveMinutes * 60 },
     });
     await prisma.pc.update({ where: { id: pc.id }, data: { status: 'BUSY', lastActiveAt: new Date() } });
 
@@ -173,6 +309,11 @@ router.post('/answer', validateBody((v) => answerSchema.parse(v)), async (req, r
     if (!session) throw new AppError(404, 'Session not found');
     if (session.pc?.code !== token.pcCode) throw new AppError(403, 'Not your session');
     if (session.status !== 'STARTED') throw new AppError(400, 'Session not in progress');
+
+    // The exam clock is authoritative server-side: if the deadline has passed,
+    // grade and finish the attempt right here.
+    const auto = await finishIfExpired(session.id);
+    if (auto) throw new AppError(400, 'Time is up — the exam was submitted automatically.');
 
     const letter = req.body.letter ? answerLetterOf(req.body.letter) : null;
 
@@ -226,7 +367,25 @@ router.post('/submit', validateBody((v) => submitSchema.parse(v)), async (req, r
     });
     if (!session) throw new AppError(404, 'Session not found');
     if (session.pc?.code !== token.pcCode) throw new AppError(403, 'Not your session');
+
+    // Already finished (e.g. the deadline handler got there first): return the
+    // graded result idempotently so the station's auto-submit never double-fails.
+    if (session.status === 'FINISHED') {
+      const result = await prisma.examResult.findUnique({ where: { sessionId: session.id } });
+      if (result) {
+        res.json({ success: true, result, alreadyFinished: true });
+        return;
+      }
+      throw new AppError(400, 'Session already finished');
+    }
     if (session.status !== 'STARTED') throw new AppError(400, 'Session not in progress');
+
+    // Deadline passed while the station was away or slow: grade and finish now.
+    const auto = await finishIfExpired(session.id);
+    if (auto) {
+      res.json({ success: true, result: auto, autoSubmitted: true });
+      return;
+    }
 
     const result = await gradeSession(session.id);
     await prisma.examSession.update({
@@ -262,22 +421,13 @@ router.post('/session', validateBody((v) => sessionGetSchema.parse(v)), async (r
 
 // ---------- helpers ----------
 
-function parsePcToken(req: { headers: IncomingHttpHeaders }): { pcCode: string } {
-  const header = req.headers.authorization;
-  const token = (Array.isArray(header) ? header[0] : header)?.replace(/^Bearer\s+/i, '');
-  if (!token) throw new AppError(401, 'Not authenticated');
-  const payload = jwt.verify(token, config.jwtSecret) as { pcCode: string; role: string };
-  if (payload.role !== 'pc') throw new AppError(401, 'Not a PC token');
-  return payload;
-}
-
 async function buildExamResponse(sessionId: string) {
   const session = await prisma.examSession.findUnique({
     where: { id: sessionId },
     include: {
       exam: true,
-      candidate: { select: { id: true, firstName: true, lastName: true, middleName: true, photoPath: true } },
-      answers: { include: { question: { select: { id: true, number: true, imagePath: true, correctLetter: true } } } },
+      candidate: { select: { id: true, firstName: true, lastName: true, middleName: true, nationalId: true, photoPath: true, preferredLang: true } },
+      answers: { include: { question: { select: { id: true, number: true, imagePath: true, correctLetter: true, optionImageA: true, optionImageB: true, optionImageC: true, optionImageD: true } } } },
     },
   });
   if (!session) throw new AppError(404, 'Session not found');
@@ -315,6 +465,12 @@ async function buildExamResponse(sessionId: string) {
       C: langText(a.questionId, 'optionC'),
       D: langText(a.questionId, 'optionD'),
     },
+    optionImages: {
+      A: a.question.optionImageA,
+      B: a.question.optionImageB,
+      C: a.question.optionImageC,
+      D: a.question.optionImageD,
+    },
     selected: a.selectedLetter,
   }));
 
@@ -348,6 +504,33 @@ interface QuestionContentMap {
   optionB: string;
   optionC: string;
   optionD: string;
+}
+
+type GradedResult = Awaited<ReturnType<typeof gradeSession>>;
+
+// Authoritative exam deadline: grade + finish a STARTED session once its timer
+// (startedAt + exam.timerMinutes) has elapsed. Returns the graded result, or
+// null while the session is still within its window. This protects against a
+// station going offline or a stale client timer.
+async function finishIfExpired(sessionId: string): Promise<GradedResult | null> {
+  const session = await prisma.examSession.findUnique({
+    where: { id: sessionId },
+    include: { exam: true },
+  });
+  if (!session || session.status !== 'STARTED' || !session.startedAt) return null;
+  const minutes = session.durationMinutes ?? session.exam.timerMinutes;
+  const deadline = new Date(session.startedAt.getTime() + minutes * 60 * 1000);
+  if (Date.now() < deadline.getTime()) return null;
+
+  const result = await gradeSession(session.id);
+  await prisma.examSession.update({
+    where: { id: session.id },
+    data: { status: 'FINISHED', endedAt: new Date(), timeRemaining: 0 },
+  });
+  if (session.pcId) {
+    await prisma.pc.update({ where: { id: session.pcId }, data: { status: 'FREE' } });
+  }
+  return result;
 }
 
 export async function gradeSession(sessionId: string) {

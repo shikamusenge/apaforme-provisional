@@ -6,11 +6,11 @@ const opts: { code: LangCode; label: string; short: string }[] = [
   { code: 'fr', label: 'Français', short: 'FR' },
 ];
 
-export default function LanguageSwitcher({ dark = false }: { dark?: boolean }) {
+export default function LanguageSwitcher({ dark = false, className = '' }: { dark?: boolean; className?: string }) {
   const { lang, switchLang } = useI18n();
 
   return (
-    <div className={`flex justify-center gap-1 mb-6 ${dark ? 'text-white' : 'text-gray-700'}`}>
+    <div className={`flex justify-center gap-1 mb-6 ${dark ? 'text-white' : 'text-gray-700'} ${className}`}>
       {opts.map((o) => (
         <button
           key={o.code}

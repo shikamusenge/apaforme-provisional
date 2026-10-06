@@ -13,6 +13,9 @@ import examRoutes from './routes/examRoutes.js';
 import adminPcRoutes from './routes/adminPcRoutes.js';
 import monitorRoutes from './routes/monitorRoutes.js';
 import pcRoutes from './routes/pcRoutes.js';
+import { learningRouter } from './routes/learningRoutes.js';
+import { adminLessonsRouter, lessonsRouter } from './routes/lessonRoutes.js';
+import { adminCoursesRouter, coursesRouter } from './routes/courseRoutes.js';
 
 export const app = express();
 
@@ -45,7 +48,12 @@ app.use('/api/admin/questions', questionRoutes);
 app.use('/api/admin/exams', examRoutes);
 app.use('/api/admin/pcs', adminPcRoutes);
 app.use('/api/admin/monitor', monitorRoutes);
+app.use('/api/lessons', lessonsRouter);
+app.use('/api/admin/lessons', adminLessonsRouter);
+app.use('/api/courses', coursesRouter);
+app.use('/api/admin/courses', adminCoursesRouter);
 app.use('/api/pc', pcRoutes);
+app.use('/api/pc', learningRouter);
 
 app.use(notFound);
 app.use(errorHandler);

@@ -69,11 +69,15 @@ router.get('/', async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * perPage,
         take: perPage,
-        include: { pc: { select: { id: true, code: true, name: true } } },
+        include: ASSIGNMENT_INCLUDE,
       }),
     ]);
 
-    res.json({ success: true, data: candidates, total, page, perPage });
+    const data = candidates.map((c) => ({
+      ...c,
+      courseTitle: c.course ? courseTitleOf(c.course) : null,
+    }));
+    res.json({ success: true, data, total, page, perPage });
   } catch (err) {
     next(err);
   }
@@ -84,12 +88,15 @@ router.get('/:id', async (req, res, next) => {
     const candidate = await prisma.candidate.findUnique({
       where: { id: req.params.id },
       include: {
-        pc: { select: { id: true, code: true, name: true } },
+        ...ASSIGNMENT_INCLUDE,
         sessions: { include: { exam: true, result: true }, orderBy: { createdAt: 'desc' } },
       },
     });
     if (!candidate) throw new AppError(404, 'Candidate not found');
-    res.json({ success: true, data: candidate });
+    res.json({
+      success: true,
+      data: { ...candidate, courseTitle: candidate.course ? courseTitleOf(candidate.course) : null },
+    });
   } catch (err) {
     next(err);
   }
@@ -166,19 +173,87 @@ router.post('/:id/photo', upload.single('photo'), async (req, res, next) => {
   }
 });
 
-const assignPcSchema = z.object({ pcId: z.string().min(1) });
+const assignPcSchema = z.object({
+  pcId: z.string().min(1),
+  maxTrials: z.number().int().min(1).max(99).optional().nullable(),
+  durationMinutes: z.number().int().min(1).max(600).optional().nullable(),
+  courseId: z.string().optional().nullable(),
+  examId: z.string().optional().nullable(),
+});
+
+// The relations the admin UI needs everywhere a candidate is shown.
+const ASSIGNMENT_INCLUDE = {
+  pc: { select: { id: true, code: true, name: true } },
+  course: { select: { id: true, code: true, titles: true } },
+  assignedExam: { select: { id: true, title: true, status: true, numQuestions: true, timerMinutes: true, passPercent: true } },
+} as const;
+
+/** Display title for a course, falling back to its code. */
+function courseTitleOf(course: { code: string; titles: { lang: string; title: string }[] }): string {
+  return course.titles.find((x) => x.lang === 'EN')?.title ?? course.titles[0]?.title ?? course.code;
+}
+
+/**
+ * Resolve the course/exam pair an admin picked. An exam must belong to the
+ * course it is assigned under; a lone exam is accepted and its own course used.
+ */
+async function resolveAssignment(courseId?: string | null, examId?: string | null) {
+  let exam: { id: string; title: string; status: string; courseId: string | null } | null = null;
+  if (examId) {
+    exam = await prisma.exam.findUnique({
+      where: { id: examId },
+      select: { id: true, title: true, status: true, courseId: true },
+    });
+    if (!exam) throw new AppError(400, 'Exam not found');
+    if (exam.status !== 'ACTIVE') throw new AppError(400, 'Only an active exam can be assigned to a candidate.');
+  }
+
+  let courseIdResolved: string | null = null;
+  if (courseId) {
+    const course = await prisma.course.findUnique({ where: { id: courseId }, select: { id: true } });
+    if (!course) throw new AppError(400, 'Course not found');
+    courseIdResolved = course.id;
+  } else if (exam?.courseId) {
+    courseIdResolved = exam.courseId;
+  }
+
+  if (exam && courseIdResolved && exam.courseId !== courseIdResolved) {
+    throw new AppError(400, 'That exam does not belong to the selected course.');
+  }
+  return { courseId: courseIdResolved, examId: exam?.id ?? null };
+}
 
 router.post('/:id/assign-pc', validateBody((v) => assignPcSchema.parse(v)), async (req, res, next) => {
   try {
-    const { pcId } = req.body as z.infer<typeof assignPcSchema>;
+    const { pcId, maxTrials, durationMinutes, courseId, examId } = req.body as z.infer<typeof assignPcSchema>;
     const candidate = await prisma.candidate.findUnique({
       where: { id: req.params.id },
       include: { pc: { select: { id: true } } },
     });
     if (!candidate) throw new AppError(404, 'Candidate not found');
+
+    const assignment = await resolveAssignment(courseId, examId);
+    const rules = {
+      maxTrials: maxTrials ?? null,
+      durationMinutes: durationMinutes ?? null,
+      assignedAt: new Date(),
+      courseId: assignment.courseId,
+      assignedExamId: assignment.examId,
+    };
+
+    // Re-assigning to the same PC is still a real assignment: it refreshes the
+    // attempt budget (assignedAt) and the per-assignment rules.
     if (candidate.pc?.id === pcId) {
-      const already = await prisma.pc.findUnique({ where: { id: pcId } });
-      res.json({ success: true, candidate, pc: already });
+      const already = await prisma.$transaction(async (tx) => {
+        const cand = await tx.candidate.update({
+          where: { id: candidate.id },
+          data: rules,
+          include: { ...ASSIGNMENT_INCLUDE, pc: true },
+        });
+        const updatedPc = await tx.pc.update({ where: { id: pcId }, data: { status: 'BUSY' } });
+        return { cand, updatedPc };
+      });
+      res.json({ success: true, candidate: already.cand, pc: already.updatedPc });
       return;
     }
 
@@ -195,8 +270,11 @@ router.post('/:id/assign-pc', validateBody((v) => assignPcSchema.parse(v)), asyn
       // hook the candidate to the target PC
       const cand = await tx.candidate.update({
         where: { id: candidate.id },
-        data: { pc: { connect: { id: pc.id } } },
-        include: { pc: true },
+        data: {
+          ...rules,
+          pc: { connect: { id: pc.id } },
+        },
+        include: { ...ASSIGNMENT_INCLUDE, pc: true },
       });
       const updatedPc = await tx.pc.update({
         where: { id: pc.id },
@@ -225,10 +303,12 @@ router.post('/:id/release-pc', async (req, res, next) => {
         data: { candidateId: null, status: 'FREE' },
       });
     }
+    // Releasing the station also lifts the course/exam lock so the freed
+    // candidate is not left pointing at an assignment they can no longer sit.
     const updated = await prisma.candidate.update({
       where: { id: candidate.id },
-      data: { pc: { disconnect: true } },
-      include: { pc: true },
+      data: { pc: { disconnect: true }, courseId: null, assignedExamId: null, assignedAt: null },
+      include: { ...ASSIGNMENT_INCLUDE, pc: true },
     });
     res.json({ success: true, candidate: updated });
   } catch (err) {

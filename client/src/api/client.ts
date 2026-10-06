@@ -1,3 +1,18 @@
+import type {
+  AdminCourseDetail,
+  AdminCourseSummary,
+  AdminLessonSummary,
+  Assignment,
+  CourseLessonRef,
+  ExamQuestionSet,
+  LearnCourse,
+  LearnLessonDetail,
+  LearnProgress,
+  MonitorPc,
+  MonitorSummary,
+  Question,
+} from './types';
+
 const BASE = '/api';
 
 async function request<T>(path: string, options: RequestInit = {}, token?: string): Promise<T> {
@@ -53,10 +68,16 @@ export const api = {
   deleteCandidate: (token: string, id: string) =>
     request<{ success: boolean }>(`/admin/candidates/${id}`, { method: 'DELETE' }, token),
 
-  assignPc: (token: string, id: string, pcId: string) =>
+  assignPc: (token: string, id: string, pcId: string, opts?: Assignment) =>
     request<{ success: boolean; candidate: unknown; pc: unknown }>(`/admin/candidates/${id}/assign-pc`, {
       method: 'POST',
-      body: JSON.stringify({ pcId }),
+      body: JSON.stringify({
+        pcId,
+        maxTrials: opts?.maxTrials ?? null,
+        durationMinutes: opts?.durationMinutes ?? null,
+        courseId: opts?.courseId ?? null,
+        examId: opts?.examId ?? null,
+      }),
     }, token),
 
   releasePc: (token: string, id: string) =>
@@ -76,7 +97,7 @@ export const api = {
 
   // Questions
   listQuestions: (token: string, params = '') =>
-    request<{ success: boolean; data: unknown[]; total: number }>(`/admin/questions${params}`, {}, token),
+    request<{ success: boolean; data: Question[]; total: number; page: number; perPage: number }>(`/admin/questions${params}`, {}, token),
   questionCounts: (token: string) =>
     request<{ success: boolean; data: { total: number; withImage: number; withoutImage: number } }>('/admin/questions/counts', {}, token),
   createQuestion: (token: string, data: unknown) =>
@@ -90,6 +111,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ questions }),
     }, token),
+  questionImage: async (token: string, id: string, file: File, slot: 'image' | 'A' | 'B' | 'C' | 'D' = 'image') => {
+    const fd = new FormData();
+    fd.append('image', file);
+    fd.append('slot', slot);
+    const res = await fetch(`${BASE}/admin/questions/${id}/image`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    const body = (await res.json().catch(() => ({}))) as { success?: boolean; message?: string; data?: { imagePath?: string | null } };
+    if (!res.ok || body.success === false) throw new Error(body.message ?? `Upload failed (${res.status})`);
+    return body.data ?? { imagePath: null };
+  },
 
   // Exams
   listExams: (token: string) => request<{ success: boolean; data: unknown[] }>('/admin/exams', {}, token),
@@ -105,19 +139,98 @@ export const api = {
     request<{ success: boolean; data: unknown }>(`/admin/exams/${id}/close`, { method: 'POST' }, token),
   examResults: (token: string, id: string) =>
     request<{ success: boolean; data: unknown[] }>(`/admin/exams/${id}/results`, {}, token),
+  examSessionDetail: (token: string, sessionId: string) =>
+    request<{ success: boolean; data: unknown }>(`/admin/exams/session/${sessionId}`, {}, token),
+  examQuestionSet: (token: string, id: string) =>
+    request<{ success: boolean; data: ExamQuestionSet }>(`/admin/exams/${id}/questions`, {}, token),
+  saveExamQuestions: (token: string, id: string, questionIds: string[]) =>
+    request<{ success: boolean; data: unknown }>(`/admin/exams/${id}/questions`, {
+      method: 'PUT',
+      body: JSON.stringify({ questionIds }),
+    }, token),
+  /** Write a question that belongs only to this exam; it is linked in automatically. */
+  createExamCustomQuestion: (token: string, id: string, data: unknown) =>
+    request<{ success: boolean; data: Question }>(`/admin/exams/${id}/questions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }, token),
+  removeExamQuestion: (token: string, id: string, questionId: string) =>
+    request<{ success: boolean; deleted: boolean }>(`/admin/exams/${id}/questions/${questionId}`, {
+      method: 'DELETE',
+    }, token),
+
+  // Courses (public reading + admin authoring)
+  courses: (lang: string) => request<{ success: boolean; data: unknown[] }>(`/courses?lang=${lang.toUpperCase()}`),
+  adminCourses: (token: string) => request<{ success: boolean; data: AdminCourseSummary[] }>('/admin/courses', {}, token),
+  adminCourse: (token: string, id: string) =>
+    request<{ success: boolean; data: AdminCourseDetail }>(`/admin/courses/${id}`, {}, token),
+  createCourse: (token: string, data: unknown) =>
+    request<{ success: boolean; data: unknown }>('/admin/courses', { method: 'POST', body: JSON.stringify(data) }, token),
+  updateCourse: (token: string, id: string, data: unknown) =>
+    request<{ success: boolean; data: unknown }>(`/admin/courses/${id}`, { method: 'PUT', body: JSON.stringify(data) }, token),
+  saveCourseLessons: (token: string, id: string, lessonIds: string[]) =>
+    request<{ success: boolean; data: CourseLessonRef[] }>(`/admin/courses/${id}/lessons`, {
+      method: 'PUT',
+      body: JSON.stringify({ lessonIds }),
+    }, token),
+  deleteCourse: (token: string, id: string) =>
+    request<{ success: boolean }>(`/admin/courses/${id}`, { method: 'DELETE' }, token),
 
   // Monitor
   monitor: (token: string) =>
-    request<{ success: boolean; data: { summary: unknown; grid: unknown[] } }>('/admin/monitor', {}, token),
+    request<{ success: boolean; data: { summary: MonitorSummary; grid: MonitorPc[] } }>('/admin/monitor', {}, token),
+
+  // Lessons (public reading + admin authoring)
+  lessons: (lang: string) => request<{ success: boolean; data: unknown[] }>(`/lessons?lang=${lang.toUpperCase()}`),
+  lesson: (slug: string, lang: string) =>
+    request<{ success: boolean; data: unknown }>(`/lessons/${encodeURIComponent(slug)}?lang=${lang.toUpperCase()}`),
+  adminLessons: (token: string) => request<{ success: boolean; data: AdminLessonSummary[] }>('/admin/lessons', {}, token),
+  adminLesson: (token: string, id: string) => request<{ success: boolean; data: unknown }>(`/admin/lessons/${id}`, {}, token),
+  createLesson: (token: string, data: unknown) =>
+    request<{ success: boolean; data: { id: string; slug: string } }>('/admin/lessons', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }, token),
+  updateLesson: (token: string, id: string, data: unknown) =>
+    request<{ success: boolean; data: unknown }>(`/admin/lessons/${id}`, { method: 'PUT', body: JSON.stringify(data) }, token),
+  saveLessonBlocks: (token: string, id: string, blocks: unknown[]) =>
+    request<{ success: boolean; data: unknown[] }>(`/admin/lessons/${id}/blocks`, {
+      method: 'PUT',
+      body: JSON.stringify({ blocks }),
+    }, token),
+  saveLessonQuiz: (token: string, id: string, items: { questionId: string }[]) =>
+    request<{ success: boolean; data: unknown[] }>(`/admin/lessons/${id}/quiz`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }, token),
+  deleteLesson: (token: string, id: string) =>
+    request<{ success: boolean }>(`/admin/lessons/${id}`, { method: 'DELETE' }, token),
+  /** Upload an image or video once; returns the managed path to attach to a cover/block. */
+  uploadLessonAsset: async (token: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/admin/lessons/asset`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    const body = (await res.json().catch(() => ({}))) as { success?: boolean; message?: string; data?: { path: string; kind: string } };
+    if (!res.ok || body.success === false) throw new Error(body.message ?? `Upload failed (${res.status})`);
+    return body.data!;
+  },
 
   // PC client
   pcLogin: (code: string) =>
-    request<{ success: boolean; token: string; pc: { code: string; name?: string | null }; candidate: unknown | null }>(
-      '/pc/login',
-      { method: 'POST', body: JSON.stringify({ code }) },
-    ),
+    request<{
+      success: boolean;
+      token: string;
+      pc: { code: string; name?: string | null };
+      candidate: unknown | null;
+      course: { id: string; code: string; title: string } | null;
+      assignedExam: { id: string; title: string; numQuestions: number; timerMinutes: number; passPercent: number } | null;
+    }>('/pc/login', { method: 'POST', body: JSON.stringify({ code }) }),
   pcExams: (token: string) =>
-    request<{ success: boolean; data: unknown[] }>('/pc/exams', {}, token),
+    request<{ success: boolean; data: unknown[]; locked: boolean }>('/pc/exams', {}, token),
   pcStart: (token: string, examId: string, language: string) =>
     request<Record<string, unknown>>('/pc/start', { method: 'POST', body: JSON.stringify({ examId, language }) }, token),
   pcAnswer: (token: string, sessionId: string, questionId: string, letter: string | null, timeRemaining: number) =>
@@ -129,4 +242,32 @@ export const api = {
     request<{ success: boolean; result: unknown }>('/pc/submit', { method: 'POST', body: JSON.stringify({ sessionId }) }, token),
   pcSession: (token: string, sessionId: string) =>
     request<Record<string, unknown>>('/pc/session', { method: 'POST', body: JSON.stringify({ sessionId }) }, token),
+
+  // E-learning (station): the candidate's assigned course, lessons and progress
+  pcCourse: (token: string, lang: string) =>
+    request<{ success: boolean; data: LearnCourse | null }>(`/pc/course?lang=${lang.toUpperCase()}`, {}, token),
+  pcCourseLesson: (token: string, slug: string, lang: string) =>
+    request<{ success: boolean; data: LearnLessonDetail }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}?lang=${lang.toUpperCase()}`,
+      {},
+      token,
+    ),
+  pcLessonRead: (token: string, slug: string) =>
+    request<{ success: boolean; progress: LearnProgress }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/read`,
+      { method: 'POST', body: JSON.stringify({}) },
+      token,
+    ),
+  pcLessonAnswer: (token: string, slug: string, questionId: string, letter: string | null) =>
+    request<{ success: boolean; isCorrect: boolean | null; progress: LearnProgress }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/answer`,
+      { method: 'POST', body: JSON.stringify({ questionId, letter }) },
+      token,
+    ),
+  pcLessonReset: (token: string, slug: string) =>
+    request<{ success: boolean; progress: LearnProgress }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/reset`,
+      { method: 'POST', body: JSON.stringify({}) },
+      token,
+    ),
 };

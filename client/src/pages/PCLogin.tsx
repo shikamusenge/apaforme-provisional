@@ -13,6 +13,9 @@ export default function PCLogin() {
   const [storedToken, setStoredToken] = useState(() => localStorage.getItem('pcToken'));
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [activeExams, setActiveExams] = useState<Exam[]>([]);
+  const [course, setCourse] = useState<{ id: string; code: string; title: string } | null>(null);
+  const [assignedExam, setAssignedExam] = useState<{ id: string; title: string } | null>(null);
+  const [locked, setLocked] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState<string | null>(null);
@@ -26,8 +29,11 @@ export default function PCLogin() {
       localStorage.setItem('pcCode', res.pc.code);
       setStoredToken(res.token);
       setCandidate(res.candidate as Candidate | null);
+      setCourse(res.course);
+      setAssignedExam(res.assignedExam);
       const exams = await api.pcExams(res.token);
       setActiveExams(exams.data as Exam[]);
+      setLocked(exams.locked);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -114,11 +120,47 @@ export default function PCLogin() {
 
               {error && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
 
+              {(locked || course || assignedExam) && (
+                <div className="rounded-xl border-2 border-brand-200 bg-brand-50/60 px-3.5 py-3 space-y-1.5">
+                  {course && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-brand-500">
+                        {t('pc.yourCourse')}
+                      </span>
+                      <span className="text-sm font-semibold text-brand-900 truncate">{course.title}</span>
+                    </div>
+                  )}
+                  {assignedExam && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-brand-500">
+                        {t('pc.yourExam')}
+                      </span>
+                      <span className="text-sm font-semibold text-brand-900 truncate">{assignedExam.title}</span>
+                    </div>
+                  )}
+                  {locked && (
+                    <p className="text-[11px] text-brand-700 flex items-start gap-1.5">
+                      <span aria-hidden>🔒</span>
+                      <span>{assignedExam ? t('pc.lockedByAdmin') : t('pc.lockedByCourse')}</span>
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {course && (
+                <button onClick={() => navigate('/learn')} className="btn-secondary w-full justify-between py-3">
+                  <span className="font-semibold">📚 {t('learn.studyCourse')}</span>
+                  <span className="text-xs opacity-70">→</span>
+                </button>
+              )}
+
               {activeExams.length === 0 ? (
-                <div className="text-center py-4 text-gray-500 text-sm">{t('pc.waiting')}</div>
+                <div className="text-center py-4 text-gray-500 text-sm">
+                  {assignedExam ? t('pc.noExamAssigned') : t('pc.waiting')}
+                </div>
               ) : (
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Select exam</p>
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">{t('pc.selectExam')}</p>
                   {activeExams.map((ex) => (
                     <button
                       key={ex.id}
@@ -141,6 +183,9 @@ export default function PCLogin() {
                   localStorage.removeItem('pcCode');
                   setStoredToken(null);
                   setCandidate(null);
+                  setCourse(null);
+                  setAssignedExam(null);
+                  setLocked(false);
                   setCode('');
                 }}
                 className="btn-ghost w-full"
