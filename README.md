@@ -27,7 +27,7 @@ npm run db:migrate -w server    # runs prisma migrate dev + seed
 npm run dev
 ```
 
-- Client: http://localhost:5180 (stations: `/pc`, lessons: `/lessons`, admin: `/admin`)
+- Client: http://localhost:5180 (home `/`, stations: `/pc`, lessons: `/lessons`, portal: `/portal`, admin: `/admin`)
 - Server API: http://localhost:4100
 - Prisma Studio: `npm run db:studio`
 

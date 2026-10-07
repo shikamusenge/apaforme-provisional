@@ -21,6 +21,7 @@ const emptyForm = {
   shuffleOptions: false,
   courseId: '',
   priceRwf: 0,
+  useAll: false,
 };
 
 export default function AdminExams() {
@@ -41,6 +42,11 @@ export default function AdminExams() {
   const [reviewLang, setReviewLang] = useState<LangCode>('KI');
   const [courses, setCourses] = useState<AdminCourseSummary[]>([]);
   const [qmExam, setQmExam] = useState<Exam | null>(null);
+
+  /** Questions the exam actually has: bank links + its own custom questions. */
+  const setSizeOf = (ex: Exam | null) =>
+    ex ? (ex._count?.questions ?? 0) + (ex._count?.customQuestions ?? 0) : 0;
+  const setSize = setSizeOf(editing);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -65,6 +71,7 @@ export default function AdminExams() {
 
   const openEdit = (ex: Exam) => {
     setEditing(ex);
+    const size = setSizeOf(ex);
     setForm({
       title: ex.title,
       description: ex.description ?? '',
@@ -75,6 +82,7 @@ export default function AdminExams() {
       shuffleOptions: ex.shuffleOptions,
       courseId: ex.courseId ?? '',
       priceRwf: ex.priceRwf ?? 0,
+      useAll: size > 0 && ex.numQuestions === size,
     });
     setModalOpen(true);
   };
@@ -83,11 +91,13 @@ export default function AdminExams() {
     setSaving(true);
     setError('');
     try {
+      const { useAll, ...rest } = form;
       const payload = {
-        ...form,
-        description: form.description || undefined,
-        courseId: form.courseId || null,
-        priceRwf: form.priceRwf > 0 ? form.priceRwf : null,
+        ...rest,
+        description: rest.description || undefined,
+        courseId: rest.courseId || null,
+        priceRwf: rest.priceRwf > 0 ? rest.priceRwf : null,
+        numQuestions: useAll && setSize > 0 ? setSize : rest.numQuestions,
       };
       if (editing) await api.updateExam(token, editing.id, payload);
       else await api.createExam(token, payload);
@@ -227,7 +237,7 @@ export default function AdminExams() {
                 <label className="label">{t('admin.exam.descriptionLabel')}</label>
                 <input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <div className="grid grid-cols-4 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="label">{t('admin.exam.timerLabel')}</label>
                   <input className="input" type="number" min={1} value={form.timerMinutes}
@@ -240,16 +250,66 @@ export default function AdminExams() {
                 </div>
                 <div>
                   <label className="label">{t('admin.exam.questionsLabel')}</label>
-                  <input className="input" type="number" min={1} value={form.numQuestions}
+                  <input className="input" type="number" min={1} value={form.numQuestions} disabled={form.useAll}
                     onChange={(e) => setForm({ ...form, numQuestions: Number(e.target.value) })} />
                 </div>
-                <div>
-                  <label className="label">{t('admin.price')}</label>
-                  <input className="input" type="number" min={0} value={form.priceRwf}
-                    onChange={(e) => setForm({ ...form, priceRwf: Math.max(0, Number(e.target.value) || 0) })} />
-                </div>
               </div>
-              <p className="text-[10px] text-gray-400 -mt-1">{t('admin.priceHint')}</p>
+              {setSize > 0 && (
+                <label className="flex items-start gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 mt-0.5 rounded border-gray-300"
+                    checked={form.useAll}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        useAll: e.target.checked,
+                        numQuestions: e.target.checked ? setSize : form.numQuestions,
+                      })
+                    }
+                  />
+                  <span>
+                    {t('admin.exam.useAll')}
+                    {form.useAll && (
+                      <span className="block text-[10px] text-gray-400">
+                        {t('admin.exam.useAllHint').replace('{count}', String(setSize))}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              )}
+              <div className="max-w-xs">
+                <label className="label">{t('admin.pricing.label')}</label>
+                <div className="flex gap-4 mb-2">
+                  {([0, 1] as const).map((mode) => (
+                    <label key={mode} className="flex items-center gap-2 text-sm text-gray-700">
+                      <input
+                        type="radio"
+                        className="h-4 w-4"
+                        checked={(form.priceRwf > 0 ? 1 : 0) === mode}
+                        onChange={() =>
+                          setForm({ ...form, priceRwf: mode === 1 ? (form.priceRwf > 0 ? form.priceRwf : 500) : 0 })
+                        }
+                      />
+                      {mode === 0 ? t('admin.pricing.free') : t('admin.pricing.paid')}
+                    </label>
+                  ))}
+                </div>
+                {form.priceRwf > 0 ? (
+                  <>
+                    <input
+                      className="input"
+                      type="number"
+                      min={1}
+                      value={form.priceRwf}
+                      onChange={(e) => setForm({ ...form, priceRwf: Math.max(1, Number(e.target.value) || 1) })}
+                    />
+                    <p className="text-[10px] text-gray-400 mt-1">{t('admin.pricing.paidHint')}</p>
+                  </>
+                ) : (
+                  <p className="text-[10px] text-gray-400">{t('admin.pricing.freeHint')}</p>
+                )}
+              </div>
               <div>
                 <label className="label">{t('admin.exam.courseLabel')}</label>
                 <select className="input" value={form.courseId} onChange={(e) => setForm({ ...form, courseId: e.target.value })}>
@@ -549,6 +609,8 @@ function ExamQuestionManager({
   const [bankTotal, setBankTotal] = useState(0);
   const [bankLoading, setBankLoading] = useState(false);
   const [bankErr, setBankErr] = useState('');
+  const [addingAll, setAddingAll] = useState(false);
+  const [allAdded, setAllAdded] = useState(false);
 
   // custom composer
   const [tab, setTab] = useState<'set' | 'custom'>('set');
@@ -591,6 +653,7 @@ function ExamQuestionManager({
   }, [token, search, bankLang]);
 
   useEffect(() => {
+    setAllAdded(false);
     void loadBank();
   }, [loadBank]);
 
@@ -603,6 +666,7 @@ function ExamQuestionManager({
   const persistSet = async (ids: string[]) => {
     setBusy(true);
     setErr('');
+    setAllAdded(false);
     try {
       await api.saveExamQuestions(token, exam.id, ids);
       await reload();
@@ -619,10 +683,36 @@ function ExamQuestionManager({
     await persistSet([...selected.map((x) => x.id), q.id]);
   };
 
+  /** Links every question the current search matches — the server list is paginated at 200. */
+  const addAllMatching = async () => {
+    const qs = new URLSearchParams({ lang: bankLang, perPage: '200' });
+    if (search.trim()) qs.set('search', search.trim());
+    setAddingAll(true);
+    setErr('');
+    try {
+      const first = await api.listQuestions(token, `?${qs.toString()}`);
+      const ids = new Set<string>([...selected.map((q) => q.id), ...custom.map((q) => q.id)]);
+      for (const q of first.data) ids.add(q.id);
+      const pages = Math.ceil(first.total / 200);
+      for (let page = 2; page <= pages; page++) {
+        qs.set('page', String(page));
+        const next = await api.listQuestions(token, `?${qs.toString()}`);
+        for (const q of next.data) ids.add(q.id);
+      }
+      await persistSet([...ids]);
+      setAllAdded(true);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setAddingAll(false);
+    }
+  };
+
   const removeQuestion = async (q: Question) => {
     if (!window.confirm(t('admin.exam.confirmRemove').replace('{num}', String(q.number)))) return;
     setBusy(true);
     setErr('');
+    setAllAdded(false);
     try {
       const wasCustom = q.customExamId === exam.id;
       await api.removeExamQuestion(token, exam.id, q.id);
@@ -787,9 +877,20 @@ function ExamQuestionManager({
                 <p className="text-sm text-gray-500 text-center py-6">{t('admin.exam.noBankResults')}</p>
               ) : (
                 <>
-                  <p className="text-[11px] text-gray-400 mb-2">
-                    {bank.length} / {bankTotal}
-                  </p>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <p className="text-[11px] text-gray-400">
+                      {bank.length} / {bankTotal}
+                    </p>
+                    <button
+                      className="btn-secondary !py-1.5 text-xs shrink-0"
+                      disabled={busy || addingAll || allAdded || bankTotal === 0}
+                      onClick={() => void addAllMatching()}
+                    >
+                      {addingAll
+                        ? t('common.loading')
+                        : t('admin.exam.addAll').replace('{count}', String(bankTotal))}
+                    </button>
+                  </div>
                   <div className="space-y-1.5">
                     {bank.map((q) => {
                       const inSet = selectedIds.has(q.id);

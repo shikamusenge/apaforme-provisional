@@ -283,7 +283,13 @@ export default function AdminCourses() {
                   <td className="px-4 py-2.5 text-gray-600">{c.examCount}</td>
                   <td className="px-4 py-2.5 text-gray-600">{c.candidateCount}</td>
                   <td className="px-4 py-2.5 text-gray-600">
-                    {c.priceRwf && c.priceRwf > 0 ? `${c.priceRwf.toLocaleString()} RWF` : <span className="text-gray-400">—</span>}
+                    {c.priceRwf && c.priceRwf > 0 ? (
+                      `${c.priceRwf.toLocaleString()} RWF`
+                    ) : (
+                      <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 rounded-full px-2 py-0.5">
+                        {t('admin.pricing.free')}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-2.5">
                     <span className={`text-[11px] font-bold rounded-full px-2.5 py-0.5 ${statusBadge(c.status)}`}>
@@ -352,15 +358,34 @@ export default function AdminCourses() {
             </div>
 
             <div className="mb-4 max-w-xs">
-              <label className="label">{t('admin.price')}</label>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                value={form.priceRwf}
-                onChange={(e) => setForm({ ...form, priceRwf: Math.max(0, Number(e.target.value) || 0) })}
-              />
-              <p className="text-[10px] text-gray-400 mt-1">{t('admin.priceHint')}</p>
+              <label className="label">{t('admin.pricing.label')}</label>
+              <div className="flex gap-4 mb-2">
+                {([0, 1] as const).map((mode) => (
+                  <label key={mode} className="flex items-center gap-2 text-sm text-gray-700">
+                    <input
+                      type="radio"
+                      className="h-4 w-4"
+                      checked={(form.priceRwf > 0 ? 1 : 0) === mode}
+                      onChange={() => setForm({ ...form, priceRwf: mode === 1 ? (form.priceRwf > 0 ? form.priceRwf : 500) : 0 })}
+                    />
+                    {mode === 0 ? t('admin.pricing.free') : t('admin.pricing.paid')}
+                  </label>
+                ))}
+              </div>
+              {form.priceRwf > 0 ? (
+                <>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    value={form.priceRwf}
+                    onChange={(e) => setForm({ ...form, priceRwf: Math.max(1, Number(e.target.value) || 1) })}
+                  />
+                  <p className="text-[10px] text-gray-400 mt-1">{t('admin.pricing.paidHint')}</p>
+                </>
+              ) : (
+                <p className="text-[10px] text-gray-400">{t('admin.pricing.freeHint')}</p>
+              )}
             </div>
 
             <div className="mb-4">

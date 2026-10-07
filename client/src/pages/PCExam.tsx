@@ -138,7 +138,7 @@ export default function PCExam() {
   if (!token) {
     return (
       <Center>
-        <p className="text-red-600">Not authenticated. <a href="/" className="underline">Go to login</a></p>
+        <p className="text-red-600">Not authenticated. <a href="/pc" className="underline">Go to login</a></p>
       </Center>
     );
   }

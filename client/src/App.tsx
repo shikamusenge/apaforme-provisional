@@ -16,6 +16,7 @@ import LessonView from './pages/LessonView';
 import LearnCourse from './pages/LearnCourse';
 import LearnLesson from './pages/LearnLesson';
 import AdminPayments from './pages/AdminPayments';
+import Home from './pages/Home';
 import PortalGuard from './components/PortalGuard';
 import PortalLogin from './pages/portal/PortalLogin';
 import PortalRegister from './pages/portal/PortalRegister';
@@ -29,7 +30,7 @@ import PortalPayments from './pages/portal/PortalPayments';
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/pc" replace />} />
+      <Route path="/" element={<Home />} />
       <Route path="/pc" element={<PCLogin />} />
       <Route path="/pc/exam" element={<PCExam />} />
       <Route path="/lessons" element={<Lessons />} />

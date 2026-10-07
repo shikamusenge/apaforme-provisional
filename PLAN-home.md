@@ -1,6 +1,9 @@
 # PLAN — Provisiona home page (advert + links)
 
-Status: **planned, not implemented.**
+Status: **implemented** (`client/src/pages/Home.tsx`, `App.tsx` `/` route,
+43 `home.*` keys × 3 languages, `PCExam` login link → `/pc`, README line 30).
+Verified: `npm run build -w client` green, i18n coverage 408/408 keys × 3,
+dev server serves `/` and `/pc`. Remaining: visual check in a browser.
 
 ## Goal
 Replace the `/` → `/pc` redirect with a real public home page that
