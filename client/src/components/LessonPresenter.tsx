@@ -1,0 +1,570 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useI18n } from '../i18n';
+import LanguageSwitcher from './LanguageSwitcher';
+import LessonVideo from './LessonVideo';
+import type {
+  ExamQuestionPayload,
+  LearnCourse as LearnCourseData,
+  LearnLessonDetail,
+  LearnProgress,
+} from '../api/types';
+
+const LETTERS = ['A', 'B', 'C', 'D'] as const;
+type Letter = (typeof LETTERS)[number];
+type Tab = 'content' | 'exercise' | 'progress';
+
+export interface LessonPresenterProps {
+  /** The course the lesson belongs to; supplies the back link and neighbours. */
+  course: LearnCourseData | null;
+  lesson: LearnLessonDetail;
+  progress: LearnProgress;
+  /** Where the back link and "all lessons" link point (e.g. /learn or /portal/course/x). */
+  backHref: string;
+  backLabel?: string;
+  /** Builds the link for another lesson slug (prev/next navigation). */
+  lessonHref: (slug: string) => string;
+  answer: (questionId: string, letter: Letter) => Promise<LearnProgress>;
+  markRead: () => Promise<LearnProgress>;
+  reset: () => Promise<LearnProgress>;
+}
+
+/**
+ * The lesson presentation shell shared by the station reader (/learn/:slug)
+ * and the student portal (/portal/lesson/:slug): header + block-by-block
+ * content slides + exercise + progress tabs. All data loading lives in the
+ * parent — this component only owns the view state (tab, step, picks).
+ */
+export default function LessonPresenter({
+  course,
+  lesson,
+  progress,
+  backHref,
+  backLabel,
+  lessonHref,
+  answer,
+  markRead,
+  reset,
+}: LessonPresenterProps) {
+  const { t, lang } = useI18n();
+
+  const [tab, setTab] = useState<Tab>('content');
+  /** which block is on screen — the content tab presents one block at a time */
+  const [step, setStep] = useState(0);
+  /** letter picked per question — seeded from the server so a refresh resumes */
+  const [picked, setPicked] = useState<Record<string, Letter>>({});
+  /** questions already graded (answered at least once) and now locked */
+  const [locked, setLocked] = useState<Record<string, boolean>>({});
+  const [busyQuestion, setBusyQuestion] = useState<string | null>(null);
+  const [marking, setMarking] = useState(false);
+  const [error, setError] = useState('');
+  const [liveProgress, setLiveProgress] = useState(progress);
+
+  // a different lesson (or a reload of the same one) starts a fresh presentation
+  useEffect(() => {
+    const p: Record<string, Letter> = {};
+    const lock: Record<string, boolean> = {};
+    for (const q of lesson.quiz) {
+      if (q.selected) {
+        p[q.id] = q.selected;
+        lock[q.id] = true;
+      }
+    }
+    setPicked(p);
+    setLocked(lock);
+    setLiveProgress(progress);
+    setTab('content');
+    setStep(0);
+    setError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lesson.id]);
+
+  // parent-side progress refreshes (e.g. after a reload) stay visible
+  useEffect(() => {
+    setLiveProgress(progress);
+  }, [progress]);
+
+  const quiz: ExamQuestionPayload[] = lesson.quiz ?? [];
+  const total = quiz.length;
+  const answered = liveProgress.answeredCount;
+  const score = liveProgress.correctCount;
+
+  const neighbours = (() => {
+    if (!course) return { prev: null, next: null };
+    const i = course.lessons.findIndex((l) => l.id === lesson.id);
+    return {
+      prev: i > 0 ? course.lessons[i - 1] : null,
+      next: i >= 0 && i < course.lessons.length - 1 ? course.lessons[i + 1] : null,
+    };
+  })();
+
+  /** Answer one question: instant feedback, saved server-side, then locked. */
+  const choose = async (q: ExamQuestionPayload, letter: Letter) => {
+    if (locked[q.id] || busyQuestion) return;
+    setBusyQuestion(q.id);
+    try {
+      const next = await answer(q.id, letter);
+      setPicked((p) => ({ ...p, [q.id]: letter }));
+      setLocked((c) => ({ ...c, [q.id]: true }));
+      setLiveProgress(next);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyQuestion(null);
+    }
+  };
+
+  const doMarkRead = async () => {
+    if (liveProgress.contentRead || marking) return;
+    setMarking(true);
+    try {
+      setLiveProgress(await markRead());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setMarking(false);
+    }
+  };
+
+  const doReset = async () => {
+    if (!window.confirm(t('learn.retryConfirm'))) return;
+    try {
+      setPicked({});
+      setLocked({});
+      setLiveProgress(await reset());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const blocks = lesson.blocks ?? [];
+  const stepIndex = Math.min(step, Math.max(blocks.length - 1, 0));
+  const block = blocks[stepIndex];
+  const goTo = (i: number) => setStep(Math.max(0, Math.min(i, blocks.length - 1)));
+
+  // ← / → walk through the blocks while presenting the content
+  useEffect(() => {
+    if (tab !== 'content' || blocks.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (e.key === 'ArrowRight') setStep((s) => Math.min(s + 1, blocks.length - 1));
+      if (e.key === 'ArrowLeft') setStep((s) => Math.max(s - 1, 0));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tab, blocks.length]);
+
+  // every slide starts at the top
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [step, tab]);
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="bg-slate-900 text-white sticky top-0 z-20">
+        <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <Link to={backHref} className="text-xs text-slate-400 hover:text-white block truncate">
+              ← {backLabel ?? course?.title ?? t('learn.allLessons')}
+            </Link>
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-sm font-bold truncate">{lesson.title}</h1>
+              {lesson.category && (
+                <span className="shrink-0 text-[9px] font-bold uppercase tracking-wide text-brand-200 bg-slate-800 border border-slate-700 rounded-full px-2 py-0.5">
+                  {lesson.category}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs font-bold text-brand-200">{liveProgress.percent}%</span>
+            <LanguageSwitcher dark />
+          </div>
+        </div>
+        <div className="h-1 bg-slate-800">
+          <div className="h-full bg-brand-500 transition-all" style={{ width: `${liveProgress.percent}%` }} />
+        </div>
+
+        {/* sub-header: block-by-block stepper while the content is being presented */}
+        {tab === 'content' && blocks.length > 0 && (
+          <div className="border-t border-slate-800">
+            <div className="max-w-3xl mx-auto px-4 py-2 flex items-center gap-3">
+              <button
+                className="h-7 w-7 shrink-0 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-sm font-bold"
+                disabled={stepIndex === 0}
+                onClick={() => goTo(stepIndex - 1)}
+                aria-label={t('exam.prev')}
+              >
+                ‹
+              </button>
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] font-semibold text-slate-300 truncate">
+                  {t('learn.stepOf').replace('{i}', String(stepIndex + 1)).replace('{n}', String(blocks.length))}
+                  {block?.heading && <span className="text-slate-500"> · {block.heading}</span>}
+                </p>
+                <div className="flex gap-1 mt-1">
+                  {blocks.map((b, i) => (
+                    <span
+                      key={b.id}
+                      className={`h-1 flex-1 rounded-full transition-colors ${i <= stepIndex ? 'bg-brand-500' : 'bg-slate-700'}`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <button
+                className="h-7 w-7 shrink-0 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-sm font-bold"
+                disabled={stepIndex >= blocks.length - 1}
+                onClick={() => goTo(stepIndex + 1)}
+                aria-label={t('exam.next')}
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      <main className="max-w-3xl mx-auto px-4 py-5">
+        {error && (
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">{error}</div>
+        )}
+
+        <>
+          {/* presentation header: cover + title + summary + stats */}
+          <section className="card overflow-hidden mb-4">
+            <div className="flex gap-4 p-5">
+              {lesson.coverPath && (
+                <img
+                  src={lesson.coverPath}
+                  alt=""
+                  className="h-28 w-40 shrink-0 object-contain rounded-xl border bg-white hidden sm:block"
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                {lesson.category && (
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-brand-700 bg-brand-50 rounded-full px-2 py-0.5">
+                    {lesson.category}
+                  </span>
+                )}
+                <h1 className="text-2xl font-bold text-gray-900 mt-1 leading-tight">{lesson.title}</h1>
+                {lesson.summary && <p className="text-sm text-gray-600 mt-1.5">{lesson.summary}</p>}
+                <div className="flex flex-wrap gap-2 mt-3">
+                  <span className="text-[11px] font-semibold text-gray-500 bg-slate-100 rounded-full px-2.5 py-1">
+                    {t('learn.sections').replace('{n}', String(blocks.length))}
+                  </span>
+                  <span className="text-[11px] font-semibold text-gray-500 bg-slate-100 rounded-full px-2.5 py-1">
+                    {t('learn.questions').replace('{n}', String(lesson.quiz.length))}
+                  </span>
+                  <span className="text-[11px] font-semibold text-brand-700 bg-brand-50 rounded-full px-2.5 py-1">
+                    {liveProgress.percent}%
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Tabs */}
+          <div className="flex gap-2 mb-4">
+            <button
+              onClick={() => setTab('content')}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                tab === 'content' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+              }`}
+            >
+              {t('learn.tab.content')}
+            </button>
+            {total > 0 && (
+              <button
+                onClick={() => setTab('exercise')}
+                className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                  tab === 'exercise' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+                }`}
+              >
+                {t('learn.tab.exercise')} ({answered}/{total})
+              </button>
+            )}
+            <button
+              onClick={() => setTab('progress')}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                tab === 'progress' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+              }`}
+            >
+              {t('learn.tab.progress')}
+            </button>
+          </div>
+
+          {/* ---------------- Content: one block per slide ---------------- */}
+          {tab === 'content' && (
+            <div>
+              {blocks.length === 0 ? (
+                <div className="card p-8 text-center text-sm text-gray-500">{t('lesson.noContent')}</div>
+              ) : (
+                <>
+                  <section className="card p-5">
+                    <div className="flex items-start justify-between gap-3 mb-3">
+                      <h2 className="text-xl font-bold text-gray-900 flex items-start gap-2 leading-snug">
+                        <span className="text-brand-500 text-sm font-black mt-1.5">{stepIndex + 1}</span>
+                        <span>{block.heading || lesson.title}</span>
+                      </h2>
+                      <span className="text-xs font-semibold text-gray-400 shrink-0 mt-1.5">
+                        {stepIndex + 1}/{blocks.length}
+                      </span>
+                    </div>
+
+                    {(block.images ?? []).length > 0 && (
+                      <div
+                        className={`grid gap-3 mb-4 ${
+                          (block.images ?? []).length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                        }`}
+                      >
+                        {(block.images ?? []).map((im) => (
+                          <figure key={im.id} className="min-w-0">
+                            <img
+                              src={im.path}
+                              alt={im.caption ?? ''}
+                              className="w-full max-h-80 object-contain rounded-lg border bg-slate-50"
+                            />
+                            {im.caption && (
+                              <figcaption className="text-xs text-center text-gray-500 mt-1.5 leading-snug">
+                                {im.caption}
+                              </figcaption>
+                            )}
+                          </figure>
+                        ))}
+                      </div>
+                    )}
+
+                    {block.body && <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">{block.body}</div>}
+                    <div className="mt-3">
+                      <LessonVideo url={block.videoUrl} path={block.videoPath} />
+                    </div>
+                    {!block.heading && !block.body && !(block.images ?? []).length && !block.videoUrl && !block.videoPath && (
+                      <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{stepIndex + 1})</p>
+                    )}
+                  </section>
+
+                  {/* walk through the blocks */}
+                  <div className="flex items-center justify-between gap-3 mt-4">
+                    <button
+                      className="btn-secondary text-sm"
+                      disabled={stepIndex === 0}
+                      onClick={() => goTo(stepIndex - 1)}
+                    >
+                      ← {t('exam.prev')}
+                    </button>
+                    {stepIndex < blocks.length - 1 && (
+                      <button className="btn-primary text-sm" onClick={() => goTo(stepIndex + 1)}>
+                        {t('exam.next')} →
+                      </button>
+                    )}
+                  </div>
+
+                  {/* last block: read it, then carry on */}
+                  {stepIndex === blocks.length - 1 && (
+                    <div className="card p-4 mt-3 flex items-center justify-between gap-3">
+                      {liveProgress.contentRead ? (
+                        <span className="text-sm font-semibold text-emerald-700">✓ {t('learn.markedRead')}</span>
+                      ) : (
+                        <span className="text-xs text-gray-500">{t('learn.progressHint')}</span>
+                      )}
+                      {!liveProgress.contentRead && (
+                        <button
+                          className="btn-secondary text-sm shrink-0"
+                          disabled={marking}
+                          onClick={() => void doMarkRead()}
+                        >
+                          {t('learn.markRead')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* ---------------- Exercise: all questions on one page ---------------- */}
+          {tab === 'exercise' && (
+            <div>
+              <div className="card p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-sm text-gray-600">
+                  <span className="font-bold text-gray-900">
+                    {t('learn.exerciseAnswered').replace('{answered}', String(answered)).replace('{total}', String(total))}
+                  </span>
+                  {answered === total && total > 0 && (
+                    <span className="ml-3 font-bold text-emerald-600">
+                      {t('learn.exerciseScore')
+                        .replace('{correct}', String(score))
+                        .replace('{total}', String(total))}
+                    </span>
+                  )}
+                </div>
+                {answered > 0 && (
+                  <button className="btn-secondary text-xs" onClick={() => void doReset()}>
+                    ↺ {t('learn.retry')}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                {quiz.map((q, qi) => {
+                  const isLocked = Boolean(locked[q.id]);
+                  const chosen = picked[q.id];
+                  return (
+                    <article key={q.id} className="card p-5">
+                      <div className="flex items-center justify-between mb-3">
+                        <span className="text-xs font-bold text-brand-700 bg-brand-50 rounded-full px-3 py-1">
+                          {t('lesson.question')} {qi + 1} {t('exam.of')} {total}
+                        </span>
+                        <span className="text-xs font-mono text-gray-400">№ {q.number}</span>
+                      </div>
+
+                      {q.imagePath && (
+                        <div className="mb-3 bg-slate-50 border rounded-xl p-3 flex justify-center">
+                          <img src={q.imagePath} alt="" className="max-h-52 object-contain" />
+                        </div>
+                      )}
+                      <h3 className="text-base font-semibold text-gray-900 mb-3 leading-snug">{txt(q.text, lang)}</h3>
+
+                      <div className="space-y-2">
+                        {LETTERS.map((l) => {
+                          const text = txt(q.options[l], lang);
+                          const optImage = q.optionImages?.[l] ?? null;
+                          if (!text && !optImage) return null;
+                          const isChosen = chosen === l;
+                          const isKey = q.correctLetter === l;
+                          const cls = !isLocked
+                            ? isChosen
+                              ? 'border-brand-600 bg-brand-50'
+                              : 'border-gray-200 bg-white hover:border-brand-300'
+                            : isKey
+                              ? 'border-emerald-500 bg-emerald-50'
+                              : isChosen
+                                ? 'border-red-400 bg-red-50'
+                                : 'border-gray-200 bg-white opacity-70';
+                          return (
+                            <button
+                              key={l}
+                              disabled={isLocked || Boolean(busyQuestion)}
+                              onClick={() => void choose(q, l)}
+                              className={`w-full text-left flex items-center gap-3 rounded-xl border-2 px-4 py-2.5 transition-all ${cls}`}
+                            >
+                              <span
+                                className={`h-7 w-7 shrink-0 rounded-full flex items-center justify-center font-bold text-sm ${
+                                  isLocked && isKey
+                                    ? 'bg-emerald-600 text-white'
+                                    : isChosen
+                                      ? 'bg-brand-600 text-white'
+                                      : 'bg-gray-100 text-gray-600'
+                                }`}
+                              >
+                                {l}
+                              </span>
+                              {optImage && (
+                                <img src={optImage} alt="" className="h-9 w-11 object-contain border rounded bg-slate-50" />
+                              )}
+                              {text && <span className="text-sm text-gray-800">{text}</span>}
+                              {isLocked && isKey && <span className="ml-auto text-xs font-bold text-emerald-700">✓</span>}
+                              {isLocked && isChosen && !isKey && (
+                                <span className="ml-auto text-xs font-bold text-red-600">✗</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ---------------- Progress ---------------- */}
+          {tab === 'progress' && (
+            <div className="space-y-4">
+              <div className="card p-5">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-sm font-semibold text-gray-700">{t('learn.overall')}</span>
+                  <span className="text-2xl font-black text-brand-700">{liveProgress.percent}%</span>
+                </div>
+                <div className="h-2.5 rounded-full bg-gray-100 overflow-hidden">
+                  <div className="h-full bg-brand-600 rounded-full" style={{ width: `${liveProgress.percent}%` }} />
+                </div>
+                <p className="text-xs text-gray-400 mt-2">{t('learn.progressHint')}</p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="card p-4 text-center">
+                  <div className="text-xl font-black text-gray-900">
+                    {liveProgress.contentRead ? '✓' : '—'}
+                  </div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                    {t('learn.markRead')}
+                  </div>
+                </div>
+                <div className="card p-4 text-center">
+                  <div className="text-xl font-black text-gray-900">
+                    {answered}/{total}
+                  </div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                    {t('learn.tab.exercise')}
+                  </div>
+                </div>
+                <div className="card p-4 text-center">
+                  <div className="text-xl font-black text-emerald-600">
+                    {liveProgress.bestPercent !== null ? `${Math.round(liveProgress.bestPercent)}%` : '—'}
+                  </div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                    {t('learn.best')}
+                  </div>
+                </div>
+                <div className="card p-4 text-center">
+                  <div className="text-xl font-black text-gray-900">{liveProgress.quizAttempts}</div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                    {t('learn.attempts')}
+                  </div>
+                </div>
+              </div>
+
+              {answered > 0 && (
+                <div className="card p-4 text-sm text-gray-600">
+                  {t('learn.exerciseScore').replace('{correct}', String(score)).replace('{total}', String(total))}
+                  {liveProgress.lastPercent !== null && (
+                    <span className="ml-2 text-gray-400">
+                      · {t('learn.last')}: {Math.round(liveProgress.lastPercent)}%
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Prev / next lesson */}
+          <div className="flex items-center justify-between gap-3 mt-6 mb-4">
+            {neighbours.prev ? (
+              <Link to={lessonHref(neighbours.prev.slug)} className="btn-secondary text-sm">
+                ← {neighbours.prev.title}
+              </Link>
+            ) : (
+              <Link to={backHref} className="btn-ghost text-sm">
+                ← {backLabel ?? t('learn.allLessons')}
+              </Link>
+            )}
+            {neighbours.next && (
+              <Link to={lessonHref(neighbours.next.slug)} className="btn-primary text-sm">
+                {neighbours.next.title} →
+              </Link>
+            )}
+          </div>
+        </>
+      </main>
+    </div>
+  );
+}
+
+/** Pick the student's language out of a localized payload, with fallbacks. */
+function txt(value: { en: string; fr: string; ki: string } | undefined, lang: string): string {
+  if (!value) return '';
+  return value[lang as 'en' | 'fr' | 'ki'] || value.en || value.fr || value.ki;
+}

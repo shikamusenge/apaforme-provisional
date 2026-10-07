@@ -180,6 +180,18 @@ export const api = {
   monitor: (token: string) =>
     request<{ success: boolean; data: { summary: MonitorSummary; grid: MonitorPc[] } }>('/admin/monitor', {}, token),
 
+  // Portal payments (admin)
+  adminPayments: (token: string, status = '') =>
+    request<{ success: boolean; data: unknown[]; pending: number }>(
+      `/admin/payments${status ? `?status=${status}` : ''}`,
+      {},
+      token,
+    ),
+  approvePayment: (token: string, id: string) =>
+    request<{ success: boolean; data: unknown }>(`/admin/payments/${id}/approve`, { method: 'POST', body: JSON.stringify({}) }, token),
+  rejectPayment: (token: string, id: string) =>
+    request<{ success: boolean; data: unknown }>(`/admin/payments/${id}/reject`, { method: 'POST', body: JSON.stringify({}) }, token),
+
   // Lessons (public reading + admin authoring)
   lessons: (lang: string) => request<{ success: boolean; data: unknown[] }>(`/lessons?lang=${lang.toUpperCase()}`),
   lesson: (slug: string, lang: string) =>

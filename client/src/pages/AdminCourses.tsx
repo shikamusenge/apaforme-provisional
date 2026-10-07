@@ -21,10 +21,11 @@ interface Form {
   category: string;
   order: number;
   status: 'DRAFT' | 'PUBLISHED';
+  priceRwf: number;
   titles: CourseTitleRow[];
 }
 
-const blankForm = (): Form => ({ id: null, code: '', category: '', order: 0, status: 'DRAFT', titles: blankTitles() });
+const blankForm = (): Form => ({ id: null, code: '', category: '', order: 0, status: 'DRAFT', priceRwf: 0, titles: blankTitles() });
 
 const titleOf = (s: AdminCourseSummary) => s.titleEn || s.titleKi || s.titleFr || s.code;
 
@@ -97,6 +98,7 @@ export default function AdminCourses() {
         category: d.category ?? '',
         order: d.order,
         status: d.status,
+        priceRwf: d.priceRwf ?? 0,
         titles,
       });
       setFormOpen(true);
@@ -123,6 +125,7 @@ export default function AdminCourses() {
         category: form.category.trim() || null,
         order: form.order,
         status: form.status,
+        priceRwf: form.priceRwf > 0 ? form.priceRwf : null,
         titles: form.titles.filter((x) => x.title.trim()).map((x) => ({ lang: x.lang, title: x.title.trim(), summary: x.summary.trim() || null })),
       };
       if (form.id) await api.updateCourse(token, form.id, payload);
@@ -262,6 +265,7 @@ export default function AdminCourses() {
                 <th className="px-4 py-3">{t('admin.course.lessons')}</th>
                 <th className="px-4 py-3">{t('admin.course.exams')}</th>
                 <th className="px-4 py-3">{t('admin.course.candidates')}</th>
+                <th className="px-4 py-3">{t('admin.price')}</th>
                 <th className="px-4 py-3">{t('admin.course.status')}</th>
                 <th className="px-4 py-3 text-right">{t('admin.lesson.actions')}</th>
               </tr>
@@ -278,6 +282,9 @@ export default function AdminCourses() {
                   <td className="px-4 py-2.5 text-gray-600">{c.lessonCount}</td>
                   <td className="px-4 py-2.5 text-gray-600">{c.examCount}</td>
                   <td className="px-4 py-2.5 text-gray-600">{c.candidateCount}</td>
+                  <td className="px-4 py-2.5 text-gray-600">
+                    {c.priceRwf && c.priceRwf > 0 ? `${c.priceRwf.toLocaleString()} RWF` : <span className="text-gray-400">—</span>}
+                  </td>
                   <td className="px-4 py-2.5">
                     <span className={`text-[11px] font-bold rounded-full px-2.5 py-0.5 ${statusBadge(c.status)}`}>
                       {c.status === 'PUBLISHED' ? t('admin.lesson.published') : t('admin.lesson.draft')}
@@ -342,6 +349,18 @@ export default function AdminCourses() {
                   onChange={(e) => setForm({ ...form, order: Number(e.target.value) })}
                 />
               </div>
+            </div>
+
+            <div className="mb-4 max-w-xs">
+              <label className="label">{t('admin.price')}</label>
+              <input
+                className="input"
+                type="number"
+                min={0}
+                value={form.priceRwf}
+                onChange={(e) => setForm({ ...form, priceRwf: Math.max(0, Number(e.target.value) || 0) })}
+              />
+              <p className="text-[10px] text-gray-400 mt-1">{t('admin.priceHint')}</p>
             </div>
 
             <div className="mb-4">

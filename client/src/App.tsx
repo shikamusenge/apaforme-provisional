@@ -15,6 +15,16 @@ import Lessons from './pages/Lessons';
 import LessonView from './pages/LessonView';
 import LearnCourse from './pages/LearnCourse';
 import LearnLesson from './pages/LearnLesson';
+import AdminPayments from './pages/AdminPayments';
+import PortalGuard from './components/PortalGuard';
+import PortalLogin from './pages/portal/PortalLogin';
+import PortalRegister from './pages/portal/PortalRegister';
+import PortalDashboard from './pages/portal/PortalDashboard';
+import PortalCourse from './pages/portal/PortalCourse';
+import PortalLesson from './pages/portal/PortalLesson';
+import PortalShop from './pages/portal/PortalShop';
+import PortalCheckout from './pages/portal/PortalCheckout';
+import PortalPayments from './pages/portal/PortalPayments';
 
 export default function App() {
   return (
@@ -27,6 +37,57 @@ export default function App() {
       <Route path="/learn" element={<LearnCourse />} />
       <Route path="/learn/:slug" element={<LearnLesson />} />
 
+      <Route path="/portal/login" element={<PortalLogin />} />
+      <Route path="/portal/register" element={<PortalRegister />} />
+      <Route
+        path="/portal"
+        element={
+          <PortalGuard>
+            <PortalDashboard />
+          </PortalGuard>
+        }
+      />
+      <Route
+        path="/portal/course/:code"
+        element={
+          <PortalGuard>
+            <PortalCourse />
+          </PortalGuard>
+        }
+      />
+      <Route
+        path="/portal/lesson/:slug"
+        element={
+          <PortalGuard>
+            <PortalLesson />
+          </PortalGuard>
+        }
+      />
+      <Route
+        path="/portal/shop"
+        element={
+          <PortalGuard>
+            <PortalShop />
+          </PortalGuard>
+        }
+      />
+      <Route
+        path="/portal/checkout/:id"
+        element={
+          <PortalGuard>
+            <PortalCheckout />
+          </PortalGuard>
+        }
+      />
+      <Route
+        path="/portal/payments"
+        element={
+          <PortalGuard>
+            <PortalPayments />
+          </PortalGuard>
+        }
+      />
+
       <Route path="/admin/login" element={<AdminLogin />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<Navigate to="dashboard" replace />} />
@@ -38,6 +99,7 @@ export default function App() {
         <Route path="lessons" element={<AdminLessons />} />
         <Route path="lessons/:id" element={<AdminLessonEditor />} />
         <Route path="courses" element={<AdminCourses />} />
+        <Route path="payments" element={<AdminPayments />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

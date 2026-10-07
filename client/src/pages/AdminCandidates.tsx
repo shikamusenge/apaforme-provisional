@@ -12,6 +12,8 @@ const emptyForm = {
   middleName: '',
   preferredLang: 'KI' as 'KI' | 'EN' | 'FR',
   photoPath: '',
+  phone: '',
+  password: '',
 };
 
 export default function AdminCandidates() {
@@ -107,6 +109,8 @@ export default function AdminCandidates() {
       middleName: c.middleName ?? '',
       preferredLang: c.preferredLang,
       photoPath: c.photoPath ?? '',
+      phone: c.phone ?? '',
+      password: '',
     });
     setPhotoFile(null);
     setModalOpen(true);
@@ -122,6 +126,8 @@ export default function AdminCandidates() {
         lastName: form.lastName.trim(),
         middleName: form.middleName.trim() || undefined,
         preferredLang: form.preferredLang,
+        phone: form.phone.trim() || undefined,
+        password: form.password.trim() || undefined,
       };
       let id: string;
       if (editing) {
@@ -355,6 +361,27 @@ export default function AdminCandidates() {
                   <option value="EN">English</option>
                   <option value="FR">Français</option>
                 </select>
+              </div>
+              <div className="col-span-2">
+                <label className="label">{t('admin.cand.phone')}</label>
+                <input
+                  className="input"
+                  placeholder="07XXXXXXXX"
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                />
+                <p className="text-[10px] text-gray-400 mt-1">{t('admin.cand.phoneHint')}</p>
+              </div>
+              <div className="col-span-2">
+                <label className="label">{t('admin.cand.password')}</label>
+                <input
+                  className="input"
+                  type="text"
+                  placeholder={editing ? t('admin.cand.passwordKeep') : ''}
+                  value={form.password}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                />
+                <p className="text-[10px] text-gray-400 mt-1">{t('admin.cand.passwordHint')}</p>
               </div>
               <div className="col-span-2">
                 <label className="label">{t('admin.cand.photo')}</label>

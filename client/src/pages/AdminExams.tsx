@@ -20,6 +20,7 @@ const emptyForm = {
   shuffleQuestions: true,
   shuffleOptions: false,
   courseId: '',
+  priceRwf: 0,
 };
 
 export default function AdminExams() {
@@ -73,6 +74,7 @@ export default function AdminExams() {
       shuffleQuestions: ex.shuffleQuestions,
       shuffleOptions: ex.shuffleOptions,
       courseId: ex.courseId ?? '',
+      priceRwf: ex.priceRwf ?? 0,
     });
     setModalOpen(true);
   };
@@ -81,7 +83,12 @@ export default function AdminExams() {
     setSaving(true);
     setError('');
     try {
-      const payload = { ...form, description: form.description || undefined, courseId: form.courseId || null };
+      const payload = {
+        ...form,
+        description: form.description || undefined,
+        courseId: form.courseId || null,
+        priceRwf: form.priceRwf > 0 ? form.priceRwf : null,
+      };
       if (editing) await api.updateExam(token, editing.id, payload);
       else await api.createExam(token, payload);
       setModalOpen(false);
@@ -220,7 +227,7 @@ export default function AdminExams() {
                 <label className="label">{t('admin.exam.descriptionLabel')}</label>
                 <input className="input" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
               </div>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-4 gap-3">
                 <div>
                   <label className="label">{t('admin.exam.timerLabel')}</label>
                   <input className="input" type="number" min={1} value={form.timerMinutes}
@@ -236,7 +243,13 @@ export default function AdminExams() {
                   <input className="input" type="number" min={1} value={form.numQuestions}
                     onChange={(e) => setForm({ ...form, numQuestions: Number(e.target.value) })} />
                 </div>
+                <div>
+                  <label className="label">{t('admin.price')}</label>
+                  <input className="input" type="number" min={0} value={form.priceRwf}
+                    onChange={(e) => setForm({ ...form, priceRwf: Math.max(0, Number(e.target.value) || 0) })} />
+                </div>
               </div>
+              <p className="text-[10px] text-gray-400 -mt-1">{t('admin.priceHint')}</p>
               <div>
                 <label className="label">{t('admin.exam.courseLabel')}</label>
                 <select className="input" value={form.courseId} onChange={(e) => setForm({ ...form, courseId: e.target.value })}>

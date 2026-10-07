@@ -19,6 +19,7 @@ const examSchema = z.object({
   shuffleOptions: z.boolean().optional(),
   status: z.enum(['DRAFT', 'ACTIVE', 'CLOSED']).optional(),
   courseId: z.string().optional().nullable(),
+  priceRwf: z.number().int().min(0).max(100_000_000).optional().nullable(),
 });
 
 router.get('/', async (_req, res, next) => {

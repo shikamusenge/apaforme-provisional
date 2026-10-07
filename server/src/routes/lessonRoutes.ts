@@ -76,6 +76,27 @@ function slugify(input: string): string {
   );
 }
 
+type ImageRow = { id: string; path: string; captions: { lang: string; caption: string | null }[] };
+
+/**
+ * Block illustrations as the API returns them: the multi-image rows with a caption in the
+ * requested language. A legacy single `imagePath` (no rows yet) is folded in as one caption-less
+ * image so every client can render `images` uniformly.
+ */
+export function blockImagesDto(
+  b: { id: string; imagePath: string | null; images: ImageRow[] },
+  lang: Lang,
+): { id: string; path: string; caption: string | null }[] {
+  if (b.images.length) {
+    return b.images.map((img) => ({
+      id: img.id,
+      path: img.path,
+      caption: pickLang(img.captions, lang, 'caption') ?? null,
+    }));
+  }
+  return b.imagePath ? [{ id: b.id, path: b.imagePath, caption: null }] : [];
+}
+
 // ---------------------------------------------------------------------------
 // Public: /api/lessons — published lessons only
 // ---------------------------------------------------------------------------
@@ -117,7 +138,10 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
       where: { slug: req.params.slug },
       include: {
         titles: true,
-        blocks: { orderBy: { order: 'asc' }, include: { contents: true } },
+        blocks: {
+          orderBy: { order: 'asc' },
+          include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
+        },
         quizItems: { orderBy: { order: 'asc' }, select: { questionId: true } },
       },
     });
@@ -140,6 +164,7 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
           order: b.order,
           imagePath: b.imagePath,
           videoPath: b.videoPath,
+          images: blockImagesDto(b, lang),
           heading: pickLang(b.contents, lang, 'heading') ?? '',
           body: pickLang(b.contents, lang, 'body') ?? '',
           videoUrl: pickLang(b.contents, lang, 'videoUrl') ?? null,
@@ -181,6 +206,15 @@ const blockContentSchema = z.object({
   videoUrl: z.string().max(1000).optional().nullable(),
 });
 
+const blockImageSchema = z.object({
+  id: z.string().optional(),
+  path: z.string().min(1).max(500),
+  captions: z
+    .array(z.object({ lang: z.enum(['KI', 'EN', 'FR']), caption: z.string().max(500).optional().nullable() }))
+    .max(3)
+    .optional(),
+});
+
 const blocksSchema = z.object({
   blocks: z
     .array(
@@ -189,6 +223,7 @@ const blocksSchema = z.object({
         order: z.number().int().optional(),
         imagePath: z.string().max(500).optional().nullable(),
         videoPath: z.string().max(500).optional().nullable(),
+        images: z.array(blockImageSchema).max(12).optional(),
         contents: z.array(blockContentSchema).min(1).max(3),
       }),
     )
@@ -236,7 +271,10 @@ adminLessonsRouter.get('/:id', async (req, res, next) => {
       where: { id: req.params.id },
       include: {
         titles: true,
-        blocks: { orderBy: { order: 'asc' }, include: { contents: true } },
+        blocks: {
+          orderBy: { order: 'asc' },
+          include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
+        },
         quizItems: { orderBy: { order: 'asc' }, select: { questionId: true } },
       },
     });
@@ -311,7 +349,13 @@ adminLessonsRouter.put('/:id', validateBody((v) => lessonSchema.partial().parse(
       }
       return tx.lesson.findUnique({
         where: { id: req.params.id },
-        include: { titles: true, blocks: { orderBy: { order: 'asc' }, include: { contents: true } } },
+        include: {
+          titles: true,
+          blocks: {
+            orderBy: { order: 'asc' },
+            include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
+          },
+        },
       });
     });
     if (body.coverPath !== undefined && body.coverPath !== previous.coverPath) removeManagedAsset(previous.coverPath);
@@ -327,12 +371,21 @@ adminLessonsRouter.put('/:id/blocks', validateBody((v) => blocksSchema.parse(v))
     const { blocks } = req.body as z.infer<typeof blocksSchema>;
     const lesson = await prisma.lesson.findUnique({
       where: { id: req.params.id },
-      include: { blocks: true },
+      include: { blocks: { include: { images: true } } },
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
 
     const keptIds = new Set(blocks.map((b) => b.id).filter((x): x is string => Boolean(x)));
     const dropped = lesson.blocks.filter((b) => !keptIds.has(b.id));
+
+    // every managed asset referenced before the save, so we can diff afterwards
+    const beforeAssets = new Set<string>();
+    if (lesson.coverPath?.startsWith(ASSET_PREFIX)) beforeAssets.add(lesson.coverPath);
+    for (const b of lesson.blocks) {
+      if (b.imagePath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.imagePath);
+      if (b.videoPath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.videoPath);
+      for (const img of b.images) if (img.path.startsWith(ASSET_PREFIX)) beforeAssets.add(img.path);
+    }
 
     await prisma.$transaction(async (tx) => {
       // ids that are gone are removed by cascade when we delete stale rows
@@ -344,22 +397,43 @@ adminLessonsRouter.put('/:id/blocks', validateBody((v) => blocksSchema.parse(v))
           body: c.body ?? null,
           videoUrl: c.videoUrl ?? null,
         }));
+        const imageData = (b.images ?? []).map((img, j) => ({
+          order: j,
+          path: img.path,
+          captions: (img.captions ?? [])
+            .filter((c) => c.caption?.trim())
+            .map((c) => ({ lang: c.lang, caption: c.caption!.trim() })),
+        }));
         if (b.id && keptIds.has(b.id)) {
           const blockId = b.id;
           await tx.lessonBlock.update({
             where: { id: blockId },
-            data: { order: b.order ?? i, imagePath: b.imagePath ?? null, videoPath: b.videoPath ?? null },
+            // the legacy single imagePath is migrated into the images list (the editor seeds it there)
+            data: { order: b.order ?? i, imagePath: null, videoPath: b.videoPath ?? null },
           });
           await tx.lessonBlockContent.deleteMany({ where: { blockId } });
           await tx.lessonBlockContent.createMany({ data: contentData.map((c) => ({ ...c, blockId })) });
+          await tx.lessonBlockImage.deleteMany({ where: { blockId } });
+          for (const img of imageData) {
+            await tx.lessonBlockImage.create({
+              data: { blockId, order: img.order, path: img.path, captions: { create: img.captions } },
+            });
+          }
         } else {
           const created = await tx.lessonBlock.create({
             data: {
               lessonId: req.params.id,
               order: b.order ?? i,
-              imagePath: b.imagePath ?? null,
+              imagePath: null,
               videoPath: b.videoPath ?? null,
               contents: { create: contentData },
+              images: {
+                create: imageData.map((img) => ({
+                  order: img.order,
+                  path: img.path,
+                  captions: { create: img.captions },
+                })),
+              },
             },
           });
           if (b.id) keptIds.add(created.id); // client may pass a temp id
@@ -368,22 +442,23 @@ adminLessonsRouter.put('/:id/blocks', validateBody((v) => blocksSchema.parse(v))
     });
 
     // best-effort cleanup of media that is no longer referenced
-    const after = await prisma.lessonBlock.findMany({ where: { lessonId: req.params.id } });
+    const after = await prisma.lessonBlock.findMany({
+      where: { lessonId: req.params.id },
+      include: { images: true },
+    });
     const liveAssets = new Set<string>();
     if (lesson.coverPath?.startsWith(ASSET_PREFIX)) liveAssets.add(lesson.coverPath);
     for (const b of after) {
       if (b.imagePath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.imagePath);
       if (b.videoPath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.videoPath);
+      for (const img of b.images) if (img.path.startsWith(ASSET_PREFIX)) liveAssets.add(img.path);
     }
-    for (const b of dropped) {
-      if (b.imagePath && !liveAssets.has(b.imagePath)) removeManagedAsset(b.imagePath);
-      if (b.videoPath && !liveAssets.has(b.videoPath)) removeManagedAsset(b.videoPath);
-    }
+    for (const p of beforeAssets) if (!liveAssets.has(p)) removeManagedAsset(p);
 
     const saved = await prisma.lessonBlock.findMany({
       where: { lessonId: req.params.id },
       orderBy: { order: 'asc' },
-      include: { contents: true },
+      include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
     });
     res.json({ success: true, data: saved });
   } catch (err) {
@@ -440,14 +515,15 @@ adminLessonsRouter.delete('/:id', async (req, res, next) => {
   try {
     const lesson = await prisma.lesson.findUnique({
       where: { id: req.params.id },
-      include: { blocks: true },
+      include: { blocks: { include: { images: true } } },
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
-    await prisma.lesson.delete({ where: { id: req.params.id } }); // cascade: titles, blocks, contents, quiz
+    await prisma.lesson.delete({ where: { id: req.params.id } }); // cascade: titles, blocks, contents, images, quiz
     removeManagedAsset(lesson.coverPath);
     for (const b of lesson.blocks) {
       removeManagedAsset(b.imagePath);
       removeManagedAsset(b.videoPath);
+      for (const img of b.images) removeManagedAsset(img.path);
     }
     res.json({ success: true });
   } catch (err) {

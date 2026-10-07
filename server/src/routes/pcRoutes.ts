@@ -144,6 +144,7 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
             id: true,
             preferredLang: true,
             maxTrials: true,
+            purchasedTrials: true,
             durationMinutes: true,
             assignedAt: true,
             assignedExamId: true,
@@ -193,8 +194,8 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
       // fall through and give the candidate a fresh attempt.
     }
 
-    // Attempt limit: the budget belongs to the current assignment, so
-    // re-assigning the candidate starts the count over. Only sessions created
+    // Attempt limit: the admin-funded budget belongs to the current assignment,
+    // so re-assigning the candidate starts the count over. Only sessions created
     // since the last assign-pc count toward the cap.
     const attemptsMade = await prisma.examSession.count({
       where: {
@@ -204,11 +205,21 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
         createdAt: pc.candidate.assignedAt ? { gte: pc.candidate.assignedAt } : undefined,
       },
     });
-    if (pc.candidate.maxTrials && attemptsMade >= pc.candidate.maxTrials) {
-      throw new AppError(
-        403,
-        `This candidate has reached the allowed limit of ${pc.candidate.maxTrials} attempt(s) on this exam.`,
-      );
+    const adminBudgetExhausted = Boolean(pc.candidate.maxTrials) && attemptsMade >= (pc.candidate.maxTrials ?? 0);
+
+    // Once the assignment's budget is used up, the candidate can keep going on
+    // trials bought in the portal. Those attempts ignore the assignment's
+    // duration window (it bounds the admin-funded ones only) and are spent one
+    // per new session, below, at the moment the attempt actually starts.
+    let spendPurchased = false;
+    if (adminBudgetExhausted) {
+      if ((pc.candidate.purchasedTrials ?? 0) <= 0) {
+        throw new AppError(
+          403,
+          `This candidate has used all ${pc.candidate.maxTrials} attempt(s) of the assignment and has no purchased trials left. Buy a trial pack in the student portal or ask the administrator to assign again.`,
+        );
+      }
+      spendPurchased = true;
     }
 
     // Lifetime window: "Attempts allowed" and "Duration (min)" each bound how
@@ -216,7 +227,7 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
     // count bound; when a duration was set it is also a hard wall measured from
     // the moment of assignment, so the candidate cannot start another attempt
     // once the window has passed. Leaving it empty means no time bound.
-    if (pc.candidate.durationMinutes && pc.candidate.assignedAt) {
+    if (!spendPurchased && pc.candidate.durationMinutes && pc.candidate.assignedAt) {
       const expiresAt = pc.candidate.assignedAt.getTime() + pc.candidate.durationMinutes * 60 * 1000;
       if (Date.now() >= expiresAt) {
         throw new AppError(
@@ -256,6 +267,14 @@ router.post('/start', validateBody((v) => startSchema.parse(v)), async (req, res
     if (existing && existing.status === 'ASSIGNED') {
       sessionId = existing.id;
     } else {
+      if (spendPurchased) {
+        // Atomic guard: two stations firing at once can never double-spend.
+        const spent = await prisma.candidate.updateMany({
+          where: { id: pc.candidate.id, purchasedTrials: { gt: 0 } },
+          data: { purchasedTrials: { decrement: 1 } },
+        });
+        if (spent.count === 0) throw new AppError(403, 'No purchased trials left. Buy a trial pack in the student portal.');
+      }
       const created = await prisma.examSession.create({
         data: {
           examId: exam.id,

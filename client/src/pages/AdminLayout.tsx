@@ -43,6 +43,7 @@ export default function AdminLayout() {
     { to: '/admin/exams', label: t('admin.exams'), icon: '📝' },
     { to: '/admin/lessons', label: t('admin.lesson.nav'), icon: '🎓' },
     { to: '/admin/courses', label: t('admin.course.nav'), icon: '📚' },
+    { to: '/admin/payments', label: t('admin.payments.title'), icon: '💳' },
   ];
 
   const logout = () => {

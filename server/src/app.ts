@@ -16,6 +16,9 @@ import pcRoutes from './routes/pcRoutes.js';
 import { learningRouter } from './routes/learningRoutes.js';
 import { adminLessonsRouter, lessonsRouter } from './routes/lessonRoutes.js';
 import { adminCoursesRouter, coursesRouter } from './routes/courseRoutes.js';
+import studentRouter from './routes/studentRoutes.js';
+import adminPaymentsRouter from './routes/paymentRoutes.js';
+import paymentsCallbackRouter from './routes/paymentCallback.js';
 
 export const app = express();
 
@@ -54,6 +57,10 @@ app.use('/api/courses', coursesRouter);
 app.use('/api/admin/courses', adminCoursesRouter);
 app.use('/api/pc', pcRoutes);
 app.use('/api/pc', learningRouter);
+app.use('/api/student', studentRouter);
+app.use('/api/admin/payments', adminPaymentsRouter);
+// Public gateway webhooks — must stay outside /api/admin and the student auth.
+app.use('/api/payments', paymentsCallbackRouter);
 
 app.use(notFound);
 app.use(errorHandler);

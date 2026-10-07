@@ -23,6 +23,8 @@ export interface Candidate {
   photoPath?: string | null;
   preferredLang: LangCode;
   status: 'ACTIVE' | 'BLOCKED';
+  /** Portal login number (digits only). */
+  phone?: string | null;
   maxTrials?: number | null;
   durationMinutes?: number | null;
   assignedAt?: string | null;
@@ -83,6 +85,8 @@ export interface Exam {
   status: 'DRAFT' | 'ACTIVE' | 'CLOSED';
   courseId?: string | null;
   courseTitle?: string | null;
+  /** Price of one exam trial in the portal; null/0 means trials are not sold. */
+  priceRwf?: number | null;
   _count?: { sessions: number; questions: number; customQuestions?: number; finishedSessions?: number };
 }
 
@@ -207,11 +211,20 @@ export interface LessonSummary {
   quizCount: number;
 }
 
+export interface LessonBlockImagePayload {
+  id: string;
+  path: string;
+  /** Caption in the requested language (falls back server-side when missing). */
+  caption: string | null;
+}
+
 export interface LessonBlockPayload {
   id: string;
   order: number;
   imagePath?: string | null;
   videoPath?: string | null;
+  /** Every illustration of the block, in order; legacy single images appear here too. */
+  images: LessonBlockImagePayload[];
   heading: string;
   body: string;
   videoUrl: string | null;
@@ -288,12 +301,20 @@ export interface LessonBlockContentRow {
   videoUrl: string;
 }
 
+export interface LessonBlockImageRow {
+  /** Absent for images added in the editor that have not been saved yet. */
+  id?: string;
+  path: string;
+  captions: { lang: 'KI' | 'EN' | 'FR'; caption: string }[];
+}
+
 export interface LessonBlockRow {
   /** Absent for blocks added in the editor that have not been saved yet. */
   id?: string;
   order: number;
   imagePath: string | null;
   videoPath: string | null;
+  images: LessonBlockImageRow[];
   contents: LessonBlockContentRow[];
 }
 
@@ -332,6 +353,8 @@ export interface AdminCourseSummary {
   lessonCount: number;
   examCount: number;
   candidateCount: number;
+  /** Selling price in the portal; null/0 means the course is free. */
+  priceRwf: number | null;
 }
 
 /** A lesson as nested inside course lesson links (raw row; titles joined separately). */
@@ -363,6 +386,7 @@ export interface AdminCourseDetail {
   category?: string | null;
   status: CourseStatus;
   order: number;
+  priceRwf: number | null;
   titles: { lang: LangCode; title: string; summary: string | null }[];
   lessonLinks: { id: string; order: number; lesson: LessonRow & { titles: { lang: LangCode; title: string; summary: string | null }[] } }[];
   exams: Exam[];
@@ -402,3 +426,91 @@ export type MonitorPc = Pc & {
     result: { passed: boolean; scorePercent: number; correctCount: number; totalQuestions: number } | null;
   } | null;
 };
+
+// ---------- Student portal (self-service) ----------
+
+/** The logged-in portal account — a Candidate with login credentials. */
+export interface PortalStudent {
+  id: string;
+  firstName: string;
+  lastName: string;
+  middleName?: string | null;
+  phone?: string | null;
+  nationalId: string;
+  preferredLang: LangCode;
+  status: 'ACTIVE' | 'BLOCKED';
+  purchasedTrials: number;
+}
+
+/** One course card on the portal dashboard. */
+export interface PortalCourseItem {
+  id: string;
+  code: string;
+  category?: string | null;
+  title: string;
+  summary: string;
+  priceRwf: number | null;
+  hasAccess: boolean;
+  lessonCount: number;
+  examCount: number;
+  percent: number;
+}
+
+/** A course detail as the portal serves it: the station shape plus access flags. */
+export interface PortalCourse extends LearnCourse {
+  priceRwf: number | null;
+  hasAccess: boolean;
+}
+
+export type PaymentProvider = 'MOMO_MTN' | 'MOMO_AIRTEL' | 'MOCK' | 'MANUAL';
+export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED';
+
+/** Everything for sale in the portal shop, plus the providers that can take money. */
+export interface PortalShop {
+  providers: PaymentProvider[];
+  student: { purchasedTrials: number };
+  courses: {
+    id: string;
+    title: string;
+    summary: string;
+    priceRwf: number;
+    lessonCount: number;
+    owned: boolean;
+  }[];
+  exams: {
+    id: string;
+    title: string;
+    priceRwf: number;
+    numQuestions: number;
+    timerMinutes: number;
+    passPercent: number;
+    courseId: string | null;
+    courseTitle: string | null;
+  }[];
+}
+
+export interface PortalPayment {
+  id: string;
+  kind: 'COURSE' | 'TRIALS';
+  trials: number;
+  amount: number;
+  currency: string;
+  provider: PaymentProvider;
+  status: PaymentStatus;
+  phoneNumber: string | null;
+  note: string | null;
+  courseTitle: string | null;
+  examTitle: string | null;
+  createdAt: string;
+  paidAt: string | null;
+  providerRef?: string | null;
+}
+
+/** What a gateway tells the checkout screen to do next (push prompt, demo box, transfer instructions…). */
+export interface CheckoutInstruction {
+  mode: string;
+  amount?: number;
+  currency?: string;
+  message?: string;
+  [key: string]: unknown;
+}

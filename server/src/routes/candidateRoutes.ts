@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
+import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -42,6 +43,8 @@ const candidateSchema = z.object({
   middleName: z.string().max(100).optional().nullable(),
   preferredLang: z.enum(['KI', 'EN', 'FR']).optional(),
   photoPath: z.string().optional().nullable(),
+  phone: z.string().max(20).optional().nullable(),
+  password: z.string().min(6).max(200).optional(),
 });
 
 router.get('/', async (req, res, next) => {
@@ -104,7 +107,9 @@ router.get('/:id', async (req, res, next) => {
 
 router.post('/', validateBody((v) => candidateSchema.parse(v)), async (req, res, next) => {
   try {
-    const data = req.body;
+    const data = req.body as z.infer<typeof candidateSchema>;
+    const phone = data.phone?.trim() ? data.phone.replace(/\D/g, '') : null;
+    if (phone) await assertPhoneFree(phone);
     const candidate = await prisma.candidate.create({
       data: {
         nationalId: data.nationalId,
@@ -113,6 +118,8 @@ router.post('/', validateBody((v) => candidateSchema.parse(v)), async (req, res,
         middleName: data.middleName || null,
         preferredLang: toLanguage(data.preferredLang || 'KI'),
         photoPath: data.photoPath || null,
+        phone,
+        passwordHash: data.password ? await bcrypt.hash(data.password, 10) : null,
       },
       include: { pc: true },
     });
@@ -126,9 +133,19 @@ router.put('/:id', validateBody((v) => candidateSchema.partial().parse(v)), asyn
   try {
     const data = req.body as Record<string, unknown>;
     if (data.preferredLang) data.preferredLang = toLanguage(String(data.preferredLang));
+    const password = typeof data.password === 'string' ? data.password : undefined;
+    delete data.password;
+    if (typeof data.phone === 'string') {
+      const digits = data.phone.trim() ? data.phone.replace(/\D/g, '') : null;
+      if (digits) await assertPhoneFree(digits, req.params.id);
+      data.phone = digits;
+    }
     const candidate = await prisma.candidate.update({
       where: { id: req.params.id },
-      data,
+      data: {
+        ...data,
+        ...(password ? { passwordHash: await bcrypt.hash(password, 10) } : {}),
+      },
       include: { pc: true },
     });
     res.json({ success: true, data: candidate });
@@ -136,6 +153,12 @@ router.put('/:id', validateBody((v) => candidateSchema.partial().parse(v)), asyn
     next(err);
   }
 });
+
+/** The portal logs in on phone, so it must be unique across candidates. */
+async function assertPhoneFree(phone: string, exceptId?: string): Promise<void> {
+  const clash = await prisma.candidate.findFirst({ where: { phone, ...(exceptId ? { id: { not: exceptId } } : {}) } });
+  if (clash) throw new AppError(409, `Phone ${phone} is already used by ${clash.firstName} ${clash.lastName}.`);
+}
 
 router.delete('/:id', async (req, res, next) => {
   try {

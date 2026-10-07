@@ -115,6 +115,7 @@ const courseSchema = z.object({
   category: z.string().max(100).optional().nullable(),
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
   order: z.number().int().optional(),
+  priceRwf: z.number().int().min(0).max(100_000_000).optional().nullable(),
   titles: z.array(titleSchema).min(1).max(3).optional(),
 });
 
@@ -145,6 +146,7 @@ adminCoursesRouter.get('/', async (_req, res, next) => {
         lessonCount: c._count.lessonLinks,
         examCount: c._count.exams,
         candidateCount: c._count.candidates,
+        priceRwf: c.priceRwf,
       })),
     });
   } catch (err) {
@@ -187,6 +189,7 @@ adminCoursesRouter.post('/', validateBody((v) => courseSchema.parse(v)), async (
           category: body.category ?? null,
           status: body.status ?? 'DRAFT',
           order: body.order ?? 0,
+          priceRwf: body.priceRwf && body.priceRwf > 0 ? body.priceRwf : null,
         },
       });
       if (body.titles?.length) {
@@ -228,6 +231,7 @@ adminCoursesRouter.put('/:id', validateBody((v) => courseSchema.partial().parse(
       if (body.category !== undefined) data.category = body.category;
       if (body.status !== undefined) data.status = body.status;
       if (body.order !== undefined) data.order = body.order;
+      if (body.priceRwf !== undefined) data.priceRwf = body.priceRwf && body.priceRwf > 0 ? body.priceRwf : null;
       await tx.course.update({ where: { id: req.params.id }, data });
       if (body.titles) {
         await tx.courseTitle.deleteMany({ where: { courseId: req.params.id } });

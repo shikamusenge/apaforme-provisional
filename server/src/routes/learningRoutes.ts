@@ -5,6 +5,7 @@ import { AppError } from '../lib/errors.js';
 import { parsePcToken } from '../lib/pcAuth.js';
 import { validateBody } from '../middleware/validate.js';
 import { buildQuestionPayloads } from '../lib/questionPayload.js';
+import { blockImagesDto } from './lessonRoutes.js';
 
 const LANGS = ['KI', 'EN', 'FR'] as const;
 type Lang = (typeof LANGS)[number];
@@ -231,7 +232,10 @@ learningRouter.get('/course/lesson/:slug', async (req, res, next) => {
       where: { id: lessonRef.id },
       include: {
         titles: true,
-        blocks: { orderBy: { order: 'asc' }, include: { contents: true } },
+        blocks: {
+          orderBy: { order: 'asc' },
+          include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
+        },
         quizItems: { orderBy: { order: 'asc' }, select: { questionId: true } },
       },
     });
@@ -258,6 +262,7 @@ learningRouter.get('/course/lesson/:slug', async (req, res, next) => {
           order: b.order,
           imagePath: b.imagePath,
           videoPath: b.videoPath,
+          images: blockImagesDto(b, lang),
           heading: pickLang(b.contents, lang, 'heading') ?? '',
           body: pickLang(b.contents, lang, 'body') ?? '',
           videoUrl: pickLang(b.contents, lang, 'videoUrl') ?? null,

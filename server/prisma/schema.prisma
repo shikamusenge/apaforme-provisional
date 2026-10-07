@@ -50,6 +50,12 @@ model Candidate {
   photoPath     String?
   preferredLang String          @default("KI") // KI | EN | FR
   status        String          @default("ACTIVE") // ACTIVE | BLOCKED
+  // Student-portal credentials: self-registration or provisioned by the admin.
+  phone           String?   @unique // e.g. 0781234567
+  passwordHash    String?
+  // Exam attempts bought in the portal. Unlike maxTrials this budget survives
+  // re-assignment; it is only spent when the admin-set allowance is exhausted.
+  purchasedTrials Int       @default(0)
   pc            Pc?
   // Per-assignment rules set at assign time: how many attempts this candidate
   // is allowed on this assignment, and an optional exam-duration override.
@@ -69,6 +75,8 @@ model Candidate {
   sessions     ExamSession[]
   lessonProgress LessonProgress[]
   quizAnswers    LessonQuizAnswer[]
+  payments       Payment[]
+  courseAccess   CourseAccess[]
 }
 
 // A question from the PDF bank. Correct answer stored as letter,
@@ -146,8 +154,31 @@ model LessonBlock {
   createdAt DateTime @default(now())
 
   contents LessonBlockContent[]
+  images   LessonBlockImage[]
 
   @@index([lessonId, order])
+}
+
+// A block can carry several illustrations, each with optional captions per language.
+model LessonBlockImage {
+  id       String      @id @default(cuid())
+  block    LessonBlock @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  blockId  String
+  order    Int         @default(0)
+  path     String // /uploads/lessons/l-i-….png
+  captions LessonBlockImageCaption[]
+
+  @@index([blockId, order])
+}
+
+model LessonBlockImageCaption {
+  id      String           @id @default(cuid())
+  image   LessonBlockImage @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  imageId String
+  lang    String // KI | EN | FR
+  caption String?
+
+  @@unique([imageId, lang])
 }
 
 model LessonBlockContent {
@@ -200,6 +231,8 @@ model Course {
   category String?
   status   String @default("DRAFT") // DRAFT | PUBLISHED
   order    Int    @default(0)
+  // Price of online access in the student portal (RWF). null/0 = free.
+  priceRwf Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -207,6 +240,8 @@ model Course {
   lessonLinks  CourseLesson[]
   exams        Exam[]
   candidates   Candidate[]
+  courseAccess CourseAccess[]
+  payments     Payment[]
 }
 
 model CourseTitle {
@@ -246,6 +281,9 @@ model Exam {
   status           String        @default("DRAFT") // DRAFT | ACTIVE | CLOSED
   course           Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
   courseId         String?
+  // Price of ONE exam attempt (trial) sold in the student portal (RWF).
+  // null/0 = not for sale.
+  priceRwf         Int?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -253,6 +291,7 @@ model Exam {
   sessions        ExamSession[]
   customQuestions Question[]       @relation("ExamCustomQuestions")
   assignedTo      Candidate[]      @relation("CandidateAssignedExam")
+  payments        Payment[]
 }
 
 // Which questions belong to an exam (optional; if empty, a random sample is used)
@@ -359,4 +398,47 @@ model LessonQuizAnswer {
   updatedAt      DateTime        @updatedAt
 
   @@unique([candidateId, lessonId, questionId])
+}
+
+// ---------- Student portal: payments & entitlements ----------
+
+// One purchase in the student portal: online course access or a pack of exam
+// trials. `provider` selects how the money moves (mobile money, demo, manual
+// admin confirmation) — fulfilment happens exactly once when status flips to
+// SUCCESS (poll, provider callback, or admin approval).
+model Payment {
+  id          String    @id @default(cuid())
+  candidate   Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  candidateId String
+  kind        String // COURSE | TRIALS
+  course      Course?   @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  courseId    String?
+  exam        Exam?     @relation(fields: [examId], references: [id], onDelete: SetNull)
+  examId      String?
+  trials      Int       @default(0) // TRIALS kind: how many attempts were bought
+  amount      Int // price paid in RWF at purchase time
+  provider    String // MOMO_MTN | MOMO_AIRTEL | MOCK | MANUAL
+  status      String    @default("PENDING") // PENDING | SUCCESS | FAILED | CANCELLED
+  providerRef String?   @unique // gateway transaction reference
+  phoneNumber String? // mobile money number used
+  note        String? // manual payment reference typed by the student
+  paidAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  courseAccess CourseAccess?
+}
+
+// The right to study a course's material in the portal (and on the station).
+model CourseAccess {
+  id          String    @id @default(cuid())
+  course      Course    @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  courseId    String
+  candidate   Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  candidateId String
+  payment     Payment?  @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  paymentId   String?   @unique
+  createdAt   DateTime  @default(now())
+
+  @@unique([courseId, candidateId])
 }

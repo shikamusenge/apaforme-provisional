@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import Spinner from '../components/Spinner';
-import type { LessonBlockContentRow, LessonBlockRow, LessonTitleRow, Question } from '../api/types';
+import type { LessonBlockContentRow, LessonBlockImageRow, LessonBlockRow, LessonTitleRow, Question } from '../api/types';
 
 const LANGS = ['EN', 'KI', 'FR'] as const;
 type Lang = (typeof LANGS)[number];
@@ -28,10 +28,13 @@ interface LessonForm {
 const emptyContents = (): LessonBlockContentRow[] =>
   LANGS.map((lang) => ({ lang, heading: '', body: '', videoUrl: '' }));
 
+const emptyCaptions = (): LessonBlockImageRow['captions'] => LANGS.map((lang) => ({ lang, caption: '' }));
+
 const emptyBlock = (order: number): LessonBlockRow => ({
   order,
   imagePath: null,
   videoPath: null,
+  images: [],
   contents: emptyContents(),
 });
 
@@ -78,6 +81,11 @@ export default function AdminLessonEditor() {
           order: number;
           imagePath: string | null;
           videoPath: string | null;
+          images?: {
+            id: string;
+            path: string;
+            captions: { lang: string; caption: string | null }[];
+          }[];
           contents: { lang: string; heading: string | null; body: string | null; videoUrl: string | null }[];
         }[];
         quizItems: { questionId: string }[];
@@ -100,16 +108,32 @@ export default function AdminLessonEditor() {
         titles,
       });
       setBlocks(
-        (lesson.blocks ?? []).map((b) => ({
-          id: b.id,
-          order: b.order,
-          imagePath: b.imagePath,
-          videoPath: b.videoPath,
-          contents: LANGS.map((lang) => {
-            const c = b.contents.find((x) => x.lang === lang);
-            return { lang, heading: c?.heading ?? '', body: c?.body ?? '', videoUrl: c?.videoUrl ?? '' };
-          }),
-        })),
+        (lesson.blocks ?? []).map((b) => {
+          // a block saved before multi-images kept a single imagePath — show it as image #1
+          const images: LessonBlockImageRow[] = b.images?.length
+            ? b.images.map((img) => ({
+                id: img.id,
+                path: img.path,
+                captions: LANGS.map((lang) => ({
+                  lang,
+                  caption: img.captions.find((c) => c.lang === lang)?.caption ?? '',
+                })),
+              }))
+            : b.imagePath
+              ? [{ path: b.imagePath, captions: emptyCaptions() }]
+              : [];
+          return {
+            id: b.id,
+            order: b.order,
+            imagePath: b.imagePath,
+            videoPath: b.videoPath,
+            images,
+            contents: LANGS.map((lang) => {
+              const c = b.contents.find((x) => x.lang === lang);
+              return { lang, heading: c?.heading ?? '', body: c?.body ?? '', videoUrl: c?.videoUrl ?? '' };
+            }),
+          };
+        }),
       );
 
       const quizIds = lesson.quizItems ?? [];
@@ -162,10 +186,56 @@ export default function AdminLessonEditor() {
       return next.map((b, idx) => ({ ...b, order: idx }));
     });
 
-  const uploadBlockAsset = async (i: number, file: File, kind: 'image' | 'video') => {
+  const uploadBlockVideo = async (i: number, file: File) => {
     try {
       const up = await api.uploadLessonAsset(token, file);
-      patchBlock(i, kind === 'image' ? { imagePath: up.path } : { videoPath: up.path });
+      patchBlock(i, { videoPath: up.path });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  // ---- block images: several per block, each with a caption per language ----
+  const setImageCaption = (bi: number, ii: number, lang: Lang, caption: string) =>
+    setBlocks((bs) =>
+      bs.map((b, idx) => {
+        if (idx !== bi) return b;
+        return {
+          ...b,
+          images: b.images.map((im, j) => {
+            if (j !== ii) return im;
+            const captions = im.captions.some((c) => c.lang === lang)
+              ? im.captions.map((c) => (c.lang === lang ? { ...c, caption } : c))
+              : [...im.captions, { lang, caption }];
+            return { ...im, captions };
+          }),
+        };
+      }),
+    );
+
+  const moveImage = (bi: number, ii: number, dir: -1 | 1) =>
+    setBlocks((bs) =>
+      bs.map((b, idx) => {
+        if (idx !== bi) return b;
+        const j = ii + dir;
+        if (j < 0 || j >= b.images.length) return b;
+        const images = [...b.images];
+        [images[ii], images[j]] = [images[j], images[ii]];
+        return { ...b, images };
+      }),
+    );
+
+  const removeImage = (bi: number, ii: number) =>
+    setBlocks((bs) => bs.map((b, idx) => (idx === bi ? { ...b, images: b.images.filter((_, j) => j !== ii) } : b)));
+
+  const addBlockImage = async (bi: number, file: File) => {
+    try {
+      const up = await api.uploadLessonAsset(token, file);
+      setBlocks((bs) =>
+        bs.map((b, idx) =>
+          idx === bi ? { ...b, images: [...b.images, { path: up.path, captions: emptyCaptions() }] } : b,
+        ),
+      );
     } catch (e) {
       setError((e as Error).message);
     }
@@ -231,6 +301,12 @@ export default function AdminLessonEditor() {
           order: i,
           imagePath: b.imagePath ?? null,
           videoPath: b.videoPath ?? null,
+          images: b.images.map((im) => ({
+            path: im.path,
+            captions: im.captions
+              .filter((c) => c.caption.trim())
+              .map((c) => ({ lang: c.lang, caption: c.caption.trim() })),
+          })),
           contents: b.contents.map((c) => ({
             lang: c.lang,
             heading: c.heading.trim() || null,
@@ -501,43 +577,66 @@ export default function AdminLessonEditor() {
                     />
                   </div>
 
-                  {/* block media */}
-                  <div className="col-span-6">
-                    <label className="label">{t('admin.lesson.image')}</label>
-                    <div className="flex items-center gap-3">
-                      {block.imagePath ? (
-                        <img src={block.imagePath} alt="" className="h-14 w-20 object-contain border rounded bg-slate-50" />
-                      ) : (
-                        <div className="h-14 w-20 rounded border border-dashed border-gray-300" />
-                      )}
-                      <div className="flex flex-col gap-2">
-                        <label className="btn-secondary text-xs cursor-pointer inline-block text-center">
-                          {t('admin.q.imageChange')}
-                          <input
-                            type="file"
-                            accept="image/*"
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) void uploadBlockAsset(activeBlock, f, 'image');
-                              e.target.value = '';
-                            }}
-                          />
-                        </label>
-                        {block.imagePath && (
-                          <button
-                            type="button"
-                            className="btn-ghost !px-2 !py-1 text-xs !text-red-600"
-                            onClick={() => patchBlock(activeBlock, { imagePath: null })}
-                          >
-                            {t('admin.q.imageRemove')}
-                          </button>
-                        )}
-                      </div>
+                  {/* block images — several per block, each with a caption per language */}
+                  <div className="col-span-12">
+                    <label className="label">
+                      {t('admin.lesson.images')} ({block.images.length})
+                    </label>
+                    <div className="space-y-2">
+                      {block.images.map((im, ii) => (
+                        <div key={im.id ?? `img-${ii}`} className="flex items-start gap-3 rounded-lg border border-gray-200 p-2">
+                          <img src={im.path} alt="" className="h-16 w-24 shrink-0 object-contain border rounded bg-slate-50" />
+                          <div className="flex-1 min-w-0">
+                            <input
+                              className="input text-sm"
+                              value={im.captions.find((c) => c.lang === activeLang)?.caption ?? ''}
+                              placeholder={t('admin.lesson.captionPlaceholder')}
+                              onChange={(e) => setImageCaption(activeBlock, ii, activeLang, e.target.value)}
+                            />
+                            <p className="text-[10px] text-gray-400 mt-1 truncate">{im.path.split('/').pop()}</p>
+                          </div>
+                          <div className="flex flex-col gap-1 shrink-0">
+                            <button
+                              className="btn-ghost !px-2 !py-0.5 text-xs"
+                              disabled={ii === 0}
+                              onClick={() => moveImage(activeBlock, ii, -1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              className="btn-ghost !px-2 !py-0.5 text-xs"
+                              disabled={ii === block.images.length - 1}
+                              onClick={() => moveImage(activeBlock, ii, 1)}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              className="btn-ghost !px-2 !py-0.5 text-xs !text-red-600"
+                              onClick={() => removeImage(activeBlock, ii)}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
+                    <label className="btn-secondary text-xs cursor-pointer inline-block text-center mt-2">
+                      + {t('admin.lesson.addImage')}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void addBlockImage(activeBlock, f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    <p className="text-[11px] text-gray-400 mt-1">{t('admin.lesson.captionHint')}</p>
                   </div>
 
-                  <div className="col-span-6">
+                  <div className="col-span-12">
                     <label className="label">{t('admin.lesson.videoFile')}</label>
                     <div className="flex items-center gap-3">
                       <div className="h-14 w-24 rounded border bg-slate-50 flex items-center justify-center text-[11px] text-gray-500">
@@ -552,7 +651,7 @@ export default function AdminLessonEditor() {
                             className="hidden"
                             onChange={(e) => {
                               const f = e.target.files?.[0];
-                              if (f) void uploadBlockAsset(activeBlock, f, 'video');
+                              if (f) void uploadBlockVideo(activeBlock, f);
                               e.target.value = '';
                             }}
                           />

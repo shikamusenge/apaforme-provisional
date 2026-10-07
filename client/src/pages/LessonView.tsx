@@ -105,13 +105,21 @@ export default function LessonView() {
             {lesson.coverPath && (
               <img src={lesson.coverPath} alt="" className="w-full max-h-56 object-contain rounded-xl border bg-white mb-5" />
             )}
-            {lesson.category && (
-              <span className="text-[10px] font-bold uppercase tracking-wide text-brand-700 bg-brand-50 rounded-full px-2 py-0.5">
-                {lesson.category}
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              {lesson.category && (
+                <span className="text-[10px] font-bold uppercase tracking-wide text-brand-700 bg-brand-50 rounded-full px-2 py-0.5">
+                  {lesson.category}
+                </span>
+              )}
+              <span className="text-[11px] font-semibold text-gray-500 bg-slate-100 rounded-full px-2.5 py-1">
+                {t('lesson.blocksCount').replace('{n}', String(lesson.blocks.length))}
               </span>
-            )}
-            <h1 className="text-2xl font-bold text-gray-900 mt-1">{lesson.title}</h1>
-            {lesson.summary && <p className="text-sm text-gray-600 mt-1">{lesson.summary}</p>}
+              <span className="text-[11px] font-semibold text-gray-500 bg-slate-100 rounded-full px-2.5 py-1">
+                {t('lesson.quizCount').replace('{n}', String(lesson.quiz.length))}
+              </span>
+            </div>
+            <h1 className="text-2xl font-bold text-gray-900 mt-2">{lesson.title}</h1>
+            {lesson.summary && <p className="text-sm text-gray-600 mt-1.5">{lesson.summary}</p>}
 
             <div className="flex gap-2 mt-5 mb-4">
               <button
@@ -137,9 +145,33 @@ export default function LessonView() {
                 <div className="space-y-5">
                   {lesson.blocks.map((b, i) => (
                     <section key={b.id} className="card p-5">
-                      {b.heading && <h2 className="text-lg font-bold text-gray-900 mb-2">{b.heading}</h2>}
-                      {b.imagePath && (
-                        <img src={b.imagePath} alt="" className="max-h-72 object-contain mx-auto mb-3" />
+                      {b.heading && (
+                        <h2 className="text-lg font-bold text-gray-900 mb-2 flex items-start gap-2">
+                          <span className="text-brand-500 text-sm font-black mt-1">{i + 1}</span>
+                          <span>{b.heading}</span>
+                        </h2>
+                      )}
+                      {(b.images ?? []).length > 0 && (
+                        <div
+                          className={`grid gap-3 mb-3 ${
+                            (b.images ?? []).length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
+                          }`}
+                        >
+                          {(b.images ?? []).map((im) => (
+                            <figure key={im.id} className="min-w-0">
+                              <img
+                                src={im.path}
+                                alt={im.caption ?? ''}
+                                className="w-full max-h-72 object-contain rounded-lg border bg-slate-50 mx-auto"
+                              />
+                              {im.caption && (
+                                <figcaption className="text-xs text-center text-gray-500 mt-1.5 leading-snug">
+                                  {im.caption}
+                                </figcaption>
+                              )}
+                            </figure>
+                          ))}
+                        </div>
                       )}
                       {b.body && (
                         <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">{b.body}</div>
@@ -147,7 +179,7 @@ export default function LessonView() {
                       <div className="mt-3">
                         <Video url={b.videoUrl} path={b.videoPath} />
                       </div>
-                      {!b.heading && !b.body && !b.imagePath && !b.videoUrl && !b.videoPath && (
+                      {!b.heading && !b.body && !(b.images ?? []).length && !b.videoUrl && !b.videoPath && (
                         <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{i + 1})</p>
                       )}
                     </section>
