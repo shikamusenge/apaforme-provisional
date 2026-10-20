@@ -21,6 +21,7 @@ const emptyForm = {
   shuffleOptions: false,
   courseId: '',
   priceRwf: 0,
+  isFinal: false,
   useAll: false,
 };
 
@@ -36,6 +37,7 @@ export default function AdminExams() {
   const [saving, setSaving] = useState(false);
   const [resultsOpen, setResultsOpen] = useState<string | null>(null);
   const [results, setResults] = useState<ExamResult[]>([]);
+  const [resultsSummary, setResultsSummary] = useState<{ attempts: number; candidates: number; passed: number; passRate: number; avgScore: number; bestScore: number } | null>(null);
   const [resultsLoading, setResultsLoading] = useState(false);
   const [review, setReview] = useState<SessionReview | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -82,6 +84,7 @@ export default function AdminExams() {
       shuffleOptions: ex.shuffleOptions,
       courseId: ex.courseId ?? '',
       priceRwf: ex.priceRwf ?? 0,
+      isFinal: ex.isFinal ?? false,
       useAll: size > 0 && ex.numQuestions === size,
     });
     setModalOpen(true);
@@ -133,9 +136,11 @@ export default function AdminExams() {
   const openResults = async (id: string) => {
     setResultsOpen(id);
     setResultsLoading(true);
+    setResultsSummary(null);
     try {
       const res = await api.examResults(token, id);
       setResults(res.data as ExamResult[]);
+      setResultsSummary(res.summary ?? null);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -186,6 +191,9 @@ export default function AdminExams() {
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-bold text-gray-900">{ex.title}</h3>
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${statusBadge(ex.status)}`}>{ex.status}</span>
+                  {ex.isFinal && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-amber-100 text-amber-700">🎓 {t('admin.exam.finalBadge')}</span>
+                  )}
                 </div>
                 {ex.description && <p className="text-sm text-gray-500 mt-0.5">{ex.description}</p>}
                 {ex.courseTitle && (
@@ -326,6 +334,11 @@ export default function AdminExams() {
                   onChange={(e) => setForm({ ...form, shuffleQuestions: e.target.checked })} />
                 {t('admin.exam.shuffleLabel')}
               </label>
+              <label className="flex items-center gap-2 text-sm text-gray-700">
+                <input type="checkbox" className="h-4 w-4 rounded border-gray-300" checked={form.isFinal}
+                  onChange={(e) => setForm({ ...form, isFinal: e.target.checked })} disabled={!form.courseId} />
+                <span>{t('admin.exam.isFinal')}</span>
+              </label>
             </div>
             {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
             <div className="flex justify-end gap-2 mt-6">
@@ -354,6 +367,22 @@ export default function AdminExams() {
               <button className="text-gray-400 hover:text-gray-600 text-xl" onClick={() => setResultsOpen(null)}>×</button>
             </div>
             <div className="overflow-y-auto flex-1">
+              {resultsSummary && (
+                <div className="grid grid-cols-3 gap-2 px-4 py-3 border-b border-gray-100">
+                  <div className="rounded-lg bg-slate-50 p-2 text-center">
+                    <p className="text-lg font-bold text-gray-900">{resultsSummary.attempts}</p>
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">{t('admin.res.summ.attempts')}</p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 p-2 text-center">
+                    <p className="text-lg font-bold text-gray-900">{resultsSummary.passRate}%</p>
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">{t('admin.res.summ.passRate')}</p>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 p-2 text-center">
+                    <p className="text-lg font-bold text-gray-900">{resultsSummary.avgScore}%</p>
+                    <p className="text-[10px] uppercase tracking-wide text-gray-500">{t('admin.res.summ.avg')}</p>
+                  </div>
+                </div>
+              )}
               {resultsLoading ? (
                 <Spinner />
               ) : results.length === 0 ? (

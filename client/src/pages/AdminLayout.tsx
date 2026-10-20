@@ -37,6 +37,7 @@ export default function AdminLayout() {
 
   const nav = [
     { to: '/admin/dashboard', label: t('admin.dashboard'), icon: '◫' },
+    { to: '/admin/analytics', label: t('admin.analytics.title'), icon: '📊' },
     { to: '/admin/candidates', label: t('admin.candidates'), icon: '👤' },
     { to: '/admin/pcs', label: t('admin.pcs'), icon: '🖥' },
     { to: '/admin/questions', label: t('admin.questions'), icon: '❓' },
@@ -44,6 +45,7 @@ export default function AdminLayout() {
     { to: '/admin/lessons', label: t('admin.lesson.nav'), icon: '🎓' },
     { to: '/admin/courses', label: t('admin.course.nav'), icon: '📚' },
     { to: '/admin/payments', label: t('admin.payments.title'), icon: '💳' },
+    { to: '/admin/users', label: t('admin.nav.users'), icon: '🛡' },
   ];
 
   const logout = () => {

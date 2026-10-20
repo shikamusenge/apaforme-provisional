@@ -27,6 +27,7 @@ export interface Candidate {
   phone?: string | null;
   maxTrials?: number | null;
   durationMinutes?: number | null;
+  purchasedTrials?: number;
   assignedAt?: string | null;
   courseId?: string | null;
   assignedExamId?: string | null;
@@ -41,6 +42,7 @@ export interface Pc {
   id: string;
   code: string;
   name?: string | null;
+  macAddress?: string | null;
   status: 'FREE' | 'BUSY';
   candidate?: Candidate | null;
   lastActiveAt?: string | null;
@@ -85,6 +87,8 @@ export interface Exam {
   status: 'DRAFT' | 'ACTIVE' | 'CLOSED';
   courseId?: string | null;
   courseTitle?: string | null;
+  /** Passing this exam (when linked to a course) awards a certificate. */
+  isFinal?: boolean | null;
   /** Price of one exam trial in the portal; null/0 means trials are not sold. */
   priceRwf?: number | null;
   _count?: { sessions: number; questions: number; customQuestions?: number; finishedSessions?: number };
@@ -223,6 +227,8 @@ export interface LessonBlockPayload {
   order: number;
   imagePath?: string | null;
   videoPath?: string | null;
+  presentationPath?: string | null;
+  presentationPdfPath?: string | null;
   /** Every illustration of the block, in order; legacy single images appear here too. */
   images: LessonBlockImagePayload[];
   heading: string;
@@ -237,6 +243,65 @@ export interface LessonDetail extends LessonSummary {
 }
 
 // ---------- E-learning (student course dashboard) ----------
+
+/** The timed exam attached to one lesson (one exam per lesson). */
+export interface LessonExamMeta {
+  id: string;
+  title: string;
+  timerMinutes: number;
+  passPercent: number;
+  numQuestions: number;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+}
+
+/** Pass/attempts standing of one lesson's exam for the current student. */
+export interface LessonExamState {
+  exam: LessonExamMeta;
+  passed: boolean;
+  attemptsUsed: number;
+  bestPercent: number | null;
+  maxTrials: number;
+  passPercent: number;
+  canAttempt: boolean;
+  inProgressSessionId: string | null;
+}
+
+/** One running lesson-exam attempt: the questions plus the live timer state. */
+export interface LessonExamAttempt {
+  resumed: boolean;
+  session: {
+    id: string;
+    status: string;
+    startedAt?: string | null;
+    timeRemaining?: number | null;
+    currentQuestion: number;
+    answeredCount: number;
+    totalQuestions: number;
+  };
+  exam: {
+    id: string;
+    title: string;
+    timerMinutes: number;
+    passPercent: number;
+    shuffleOptions: boolean;
+  };
+  candidate: Pick<Candidate, 'id' | 'firstName' | 'lastName' | 'middleName' | 'nationalId' | 'photoPath' | 'preferredLang'>;
+  questions: ExamQuestionPayload[];
+}
+
+/** The graded outcome of a finished lesson-exam attempt. */
+export interface LessonExamResult {
+  id: string;
+  sessionId: string;
+  totalQuestions: number;
+  correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
+  scorePercent: number;
+  passed: boolean;
+  awardedAt: string;
+}
 
 /** One student's saved standing on one lesson, as maintained by the server. */
 export interface LearnProgress {
@@ -262,7 +327,35 @@ export interface LearnLessonSummary {
   summary: string;
   blockCount: number;
   quizCount: number;
+  /** The lesson's graded exam; null for lessons that still use the practice exercise. */
+  exam: LessonExamMeta | null;
+  /** Sequential unlock: false while the previous lesson is not passed. */
+  unlocked: boolean;
+  passed: boolean;
+  attemptsUsed: number;
+  maxTrials: number;
+  passPercent: number;
   progress: LearnProgress;
+}
+
+/** Sequential-unlock settings of a course. */
+export interface CourseSettings {
+  sequentialUnlock: boolean;
+  lessonPassPercent: number;
+  lessonMaxTrials: number;
+}
+
+/** Unlock/attempt state of one lesson for the current student. */
+export interface LessonGate {
+  courseId: string | null;
+  courseCode: string | null;
+  position: number | null;
+  total: number | null;
+  passed: boolean;
+  attemptsUsed: number;
+  maxTrials: number;
+  passPercent: number;
+  previousSlug: string | null;
 }
 
 export interface LearnCourse {
@@ -271,6 +364,7 @@ export interface LearnCourse {
   category?: string | null;
   title: string;
   summary: string;
+  settings: CourseSettings;
   lessons: LearnLessonSummary[];
   exams: { id: string; title: string; numQuestions: number; timerMinutes: number; passPercent: number }[];
   stats: { lessonCount: number; lessonsRead: number; exercisesDone: number; percent: number };
@@ -287,6 +381,9 @@ export interface LearnLessonDetail {
   blocks: LessonBlockPayload[];
   quiz: ExamQuestionPayload[];
   progress: LearnProgress;
+  gate: LessonGate;
+  /** Standing on the lesson's graded exam (null when the lesson has none). */
+  exam: LessonExamState | null;
 }
 
 export interface LessonTitleRow {
@@ -314,6 +411,8 @@ export interface LessonBlockRow {
   order: number;
   imagePath: string | null;
   videoPath: string | null;
+  presentationPath?: string | null;
+  presentationPdfPath?: string | null;
   images: LessonBlockImageRow[];
   contents: LessonBlockContentRow[];
 }
@@ -330,6 +429,16 @@ export interface AdminLessonSummary {
   titleFr: string;
   blockCount: number;
   quizCount: number;
+  exam: {
+    id: string;
+    title: string;
+    timerMinutes: number;
+    passPercent: number;
+    numQuestions: number;
+    shuffleQuestions: boolean;
+    shuffleOptions: boolean;
+    status: string;
+  } | null;
 }
 
 // ---------- Courses ----------
@@ -355,6 +464,9 @@ export interface AdminCourseSummary {
   candidateCount: number;
   /** Selling price in the portal; null/0 means the course is free. */
   priceRwf: number | null;
+  sequentialUnlock: boolean;
+  lessonPassPercent: number;
+  lessonMaxTrials: number;
 }
 
 /** A lesson as nested inside course lesson links (raw row; titles joined separately). */
@@ -387,6 +499,9 @@ export interface AdminCourseDetail {
   status: CourseStatus;
   order: number;
   priceRwf: number | null;
+  sequentialUnlock: boolean;
+  lessonPassPercent: number;
+  lessonMaxTrials: number;
   titles: { lang: LangCode; title: string; summary: string | null }[];
   lessonLinks: { id: string; order: number; lesson: LessonRow & { titles: { lang: LangCode; title: string; summary: string | null }[] } }[];
   exams: Exam[];
@@ -440,6 +555,31 @@ export interface PortalStudent {
   preferredLang: LangCode;
   status: 'ACTIVE' | 'BLOCKED';
   purchasedTrials: number;
+}
+
+/** One exam attempt shown on the portal "My results" page. */
+export interface PortalExamResult {
+  id: string;
+  sessionId: string;
+  examId: string;
+  examTitle: string;
+  courseId: string | null;
+  passed: boolean;
+  scorePercent: number;
+  correctCount: number;
+  totalQuestions: number;
+  awardedAt: string;
+}
+
+/** A course certificate earned by passing the course's final exam. */
+export interface PortalCertificate {
+  id: string;
+  courseId: string | null;
+  courseCode: string | null;
+  sessionId: string;
+  scorePercent: number;
+  serial: string;
+  awardedAt: string;
 }
 
 /** One course card on the portal dashboard. */
@@ -513,4 +653,72 @@ export interface CheckoutInstruction {
   currency?: string;
   message?: string;
   [key: string]: unknown;
+}
+
+// ---------- Admin analytics report ----------
+
+export interface AnalyticsKpis {
+  candidates: { total: number; active: number; blocked: number };
+  pcs: { total: number; busy: number };
+  courses: { total: number; published: number };
+  exams: { total: number; active: number };
+  sessions: { total: number; started: number; finished: number };
+  results: { attempts: number; passed: number; passRate: number; avgScore: number; bestScore: number };
+  certificates: number;
+  payments: { count: number; revenue: number };
+  lessons: { completed: number };
+}
+
+export interface AnalyticsExamRow {
+  id: string;
+  title: string;
+  status: string;
+  isFinal: boolean;
+  passPercent: number;
+  courseTitle: string | null;
+  attempts: number;
+  candidates: number;
+  passed: number;
+  passRate: number;
+  avgScore: number;
+  bestScore: number;
+}
+
+export interface AnalyticsCourseRow {
+  id: string;
+  code: string;
+  title: string;
+  status: string;
+  enrolled: number;
+  certificates: number;
+  attempts: number;
+  passed: number;
+  passRate: number;
+  avgScore: number;
+}
+
+export interface AnalyticsPcRow {
+  id: string;
+  code: string;
+  name: string | null;
+  status: string;
+  sessions: number;
+  lastActiveAt: string | null;
+  candidateName: string | null;
+}
+
+export interface AnalyticsTrendPoint {
+  date: string;
+  attempts: number;
+  passed: number;
+  passRate: number;
+}
+
+export interface AnalyticsData {
+  range: { days: number; since: string };
+  kpis: AnalyticsKpis;
+  examPerformance: AnalyticsExamRow[];
+  coursePerformance: AnalyticsCourseRow[];
+  pcUtilization: AnalyticsPcRow[];
+  trend: AnalyticsTrendPoint[];
 }

@@ -1,0 +1,4 @@
+-- AlterTable
+ALTER TABLE "Course" ADD COLUMN "sequentialUnlock" BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE "Course" ADD COLUMN "lessonPassPercent" REAL NOT NULL DEFAULT 80;
+ALTER TABLE "Course" ADD COLUMN "lessonMaxTrials" INTEGER NOT NULL DEFAULT 3;

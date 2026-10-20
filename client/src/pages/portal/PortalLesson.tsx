@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useParams } from 'react-router-dom';
 import { studentApi } from '../../api/student';
 import { useI18n } from '../../i18n';
@@ -33,20 +33,29 @@ export default function PortalLesson() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
+  // A quiet reload refreshes the lesson (e.g. after an exam attempt) without
+  // covering the reader with the full-page spinner.
+  const load = useCallback(
+    (quiet?: boolean) => {
+      if (!quiet) setLoading(true);
+      setError('');
+      const lessonReq = studentApi.lesson(slug!, lang);
+      const courseReq = courseCode ? studentApi.course(courseCode, lang).catch(() => null) : Promise.resolve(null);
+      Promise.all([lessonReq, courseReq])
+        .then(([lessonRes, courseRes]) => {
+          setLesson(lessonRes.data);
+          setCourse(courseRes?.data ?? null);
+          setProgress(lessonRes.data.progress ?? emptyProgress);
+        })
+        .catch((e: Error) => setError(e.message))
+        .finally(() => setLoading(false));
+    },
+    [slug, lang, courseCode],
+  );
+
   useEffect(() => {
-    setLoading(true);
-    setError('');
-    const lessonReq = studentApi.lesson(slug!, lang);
-    const courseReq = courseCode ? studentApi.course(courseCode, lang).catch(() => null) : Promise.resolve(null);
-    Promise.all([lessonReq, courseReq])
-      .then(([lessonRes, courseRes]) => {
-        setLesson(lessonRes.data);
-        setCourse(courseRes?.data ?? null);
-        setProgress(lessonRes.data.progress ?? emptyProgress);
-      })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, [slug, lang, courseCode]);
+    load();
+  }, [load]);
 
   if (loading) {
     return (
@@ -95,6 +104,13 @@ export default function PortalLesson() {
         setProgress(res.progress);
         return res.progress;
       }}
+      examStart={async () => studentApi.lessonExamStart(slug!)}
+      examAnswer={async (sessionId, questionId, letter, timeRemaining) => {
+        await studentApi.lessonExamAnswer(slug!, sessionId, questionId, letter, timeRemaining);
+      }}
+      examSubmit={async (sessionId) => (await studentApi.lessonExamSubmit(slug!, sessionId)).result}
+      onExamFinished={() => load(true)}
+      slides={async (lessonSlug, blockId) => (await studentApi.lessonSlides(lessonSlug, blockId)).data}
     />
   );
 }

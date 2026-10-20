@@ -1,7 +1,7 @@
-# Provisiona — RNP Provisional Driving Test App
+# Provisiona — APAFORME DS Provisional Driving Test App
 
 Dynamic, extensible, trilingual (Kinyarwanda / English / French) MCQ exam app
-for the RNP provisional driving test. Image-based questions, admin candidate
+for the APAFORME DS provisional driving test. Image-based questions, admin candidate
 registration, a **station-based (PC) login** flow where the admin assigns
 each candidate to a specific PC before the exam starts, and a public
 **lessons** area with theory material (text / images / video) and practice

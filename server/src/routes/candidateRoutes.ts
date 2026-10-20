@@ -45,6 +45,12 @@ const candidateSchema = z.object({
   photoPath: z.string().optional().nullable(),
   phone: z.string().max(20).optional().nullable(),
   password: z.string().min(6).max(200).optional(),
+  status: z.enum(['ACTIVE', 'BLOCKED']).optional(),
+  purchasedTrials: z.number().int().min(0).optional(),
+  maxTrials: z.number().int().min(1).nullable().optional(),
+  durationMinutes: z.number().int().min(1).nullable().optional(),
+  courseId: z.string().optional().nullable(),
+  assignedExamId: z.string().optional().nullable(),
 });
 
 router.get('/', async (req, res, next) => {
@@ -139,6 +145,14 @@ router.put('/:id', validateBody((v) => candidateSchema.partial().parse(v)), asyn
       const digits = data.phone.trim() ? data.phone.replace(/\D/g, '') : null;
       if (digits) await assertPhoneFree(digits, req.params.id);
       data.phone = digits;
+    }
+    if (typeof data.courseId === 'string' && data.courseId) {
+      if (!(await prisma.course.findUnique({ where: { id: data.courseId }, select: { id: true } })))
+        throw new AppError(400, 'Course not found');
+    }
+    if (typeof data.assignedExamId === 'string' && data.assignedExamId) {
+      if (!(await prisma.exam.findFirst({ where: { id: data.assignedExamId, lessonId: null }, select: { id: true } })))
+        throw new AppError(400, 'Exam not found');
     }
     const candidate = await prisma.candidate.update({
       where: { id: req.params.id },
@@ -334,6 +348,86 @@ router.post('/:id/release-pc', async (req, res, next) => {
       include: { ...ASSIGNMENT_INCLUDE, pc: true },
     });
     res.json({ success: true, candidate: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Sequentially-unlocked lessons lock again once attempts run out; an admin
+// resets the candidate's exercises so they can try again.
+router.post('/:id/reset-lessons', validateBody((v) => z.object({ courseId: z.string().optional() }).parse(v)), async (req, res, next) => {
+  try {
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, courseId: true },
+    });
+    if (!candidate) throw new AppError(404, 'Candidate not found');
+    const body = req.body as { courseId?: string };
+    const courseId = body.courseId ?? candidate.courseId ?? undefined;
+    if (!courseId) throw new AppError(400, 'This candidate has no course assigned yet.');
+
+    const links = await prisma.courseLesson.findMany({ where: { courseId }, select: { lessonId: true } });
+    const lessonIds = links.map((l) => l.lessonId);
+    const [answers, progress] = await prisma.$transaction([
+      prisma.lessonQuizAnswer.deleteMany({ where: { candidateId: candidate.id, lessonId: { in: lessonIds } } }),
+      prisma.lessonProgress.updateMany({
+        where: { candidateId: candidate.id, lessonId: { in: lessonIds } },
+        data: { quizAttempts: 0, answeredCount: 0, correctCount: 0, lastPercent: null, bestPercent: null, contentRead: false, completedAt: null },
+      }),
+    ]);
+    res.json({ success: true, lessonsReset: lessonIds.length, answersCleared: answers.count, rowsReset: progress.count });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Per-candidate history: every exam attempt plus the course-lesson standing. */
+router.get('/:id/history', async (req, res, next) => {
+  try {
+    const candidate = await prisma.candidate.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    if (!candidate) throw new AppError(404, 'Candidate not found');
+
+    const [results, lessons] = await Promise.all([
+      prisma.examResult.findMany({
+        where: { session: { candidateId: candidate.id } },
+        include: { session: { include: { exam: { select: { id: true, title: true, passPercent: true } }, pc: { select: { code: true } } } } },
+        orderBy: { awardedAt: 'desc' },
+      }),
+      prisma.lessonProgress.findMany({
+        where: { candidateId: candidate.id },
+        include: { lesson: { select: { slug: true } } },
+        orderBy: { completedAt: 'desc' },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        exams: results.map((r) => ({
+          id: r.id,
+          sessionId: r.sessionId,
+          examId: r.session.exam.id,
+          examTitle: r.session.exam.title,
+          passed: r.passed,
+          scorePercent: r.scorePercent,
+          correctCount: r.correctCount,
+          totalQuestions: r.totalQuestions,
+          awardedAt: r.awardedAt,
+          pcCode: r.session.pc?.code ?? null,
+        })),
+        lessons: lessons.map((p) => ({
+          lessonId: p.lessonId,
+          lessonSlug: p.lesson.slug,
+          contentRead: p.contentRead,
+          bestPercent: p.bestPercent,
+          quizAttempts: p.quizAttempts,
+          completedAt: p.completedAt,
+        })),
+      },
+    });
   } catch (err) {
     next(err);
   }

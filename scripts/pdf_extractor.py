@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-RNP Provisional Test - PDF question extractor (column-aware).
+APAFORME DS Provisional Test - PDF question extractor (column-aware).
 
 The official PDF is a landscape Letter document laid out as a bordered table
 with THREE side-by-side columns:
@@ -221,7 +221,7 @@ def build_lines(words, x0: float, x1: float) -> list[tuple[float, str]]:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Parse RNP provisional-tests PDF (3-column table)")
+    ap = argparse.ArgumentParser(description="Parse APAFORME DS provisional-tests PDF (3-column table)")
     ap.add_argument("pdf", help="Path to the PDF file")
     ap.add_argument("--out", default="data", help="Output directory (default: data)")
     ap.add_argument("--sample", type=int, default=0,

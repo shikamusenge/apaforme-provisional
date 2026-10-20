@@ -10,6 +10,7 @@ export default function PCLogin() {
   const navigate = useNavigate();
 
   const [code, setCode] = useState(() => localStorage.getItem('pcCode') ?? '');
+  const [pcMac, setPcMac] = useState(() => localStorage.getItem('pcMac') ?? '');
   const [storedToken, setStoredToken] = useState(() => localStorage.getItem('pcToken'));
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [activeExams, setActiveExams] = useState<Exam[]>([]);
@@ -24,9 +25,10 @@ export default function PCLogin() {
     setBusy(true);
     setError('');
     try {
-      const res = await api.pcLogin(c.trim());
+      const res = await api.pcLogin(c.trim(), pcMac.trim() || undefined);
       localStorage.setItem('pcToken', res.token);
       localStorage.setItem('pcCode', res.pc.code);
+      localStorage.setItem('pcMac', pcMac.trim());
       setStoredToken(res.token);
       setCandidate(res.candidate as Candidate | null);
       setCourse(res.course);
@@ -52,6 +54,19 @@ export default function PCLogin() {
     void connect(code);
   };
 
+  const clearSession = () => {
+    localStorage.removeItem('pcToken');
+    localStorage.removeItem('pcCode');
+    localStorage.removeItem('pcMac');
+    setStoredToken(null);
+    setCandidate(null);
+    setCourse(null);
+    setAssignedExam(null);
+    setLocked(false);
+    setCode('');
+    setPcMac('');
+  };
+
   const startExam = async (examId: string) => {
     if (!storedToken) return;
     setStarting(examId);
@@ -71,7 +86,7 @@ export default function PCLogin() {
       <div className="w-full max-w-md">
         <LanguageSwitcher dark />
 
-        {/* RNP / Government header */}
+        {/* APAFORME DS / Government header */}
         <div className="text-center text-white mb-6">
           <div className="mx-auto h-16 w-16 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center mb-3">
             <span className="text-2xl font-black tracking-tight">RNP</span>
@@ -92,6 +107,15 @@ export default function PCLogin() {
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
                   placeholder="PC-01"
                   autoFocus
+                />
+              </div>
+              <div>
+                <p className="text-xs text-gray-500 mb-2">{t('pc.login.macHint')}</p>
+                <input
+                  className="input font-mono tracking-wider text-center"
+                  value={pcMac}
+                  onChange={(e) => setPcMac(e.target.value)}
+                  placeholder="00:1A:2B:3C:4D:5E"
                 />
               </div>
               {error && <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
@@ -178,17 +202,8 @@ export default function PCLogin() {
               )}
 
               <button
-                onClick={() => {
-                  localStorage.removeItem('pcToken');
-                  localStorage.removeItem('pcCode');
-                  setStoredToken(null);
-                  setCandidate(null);
-                  setCourse(null);
-                  setAssignedExam(null);
-                  setLocked(false);
-                  setCode('');
-                }}
                 className="btn-ghost w-full"
+                onClick={clearSession}
               >
                 ←
               </button>

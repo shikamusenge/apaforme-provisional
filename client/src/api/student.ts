@@ -2,7 +2,11 @@ import type {
   LearnCourse,
   LearnLessonDetail,
   LearnProgress,
+  LessonExamAttempt,
+  LessonExamResult,
+  PortalCertificate,
   PortalCourseItem,
+  PortalExamResult,
   PortalPayment,
   PortalShop,
   PortalStudent,
@@ -108,6 +112,31 @@ export const studentApi = {
       { method: 'POST', body: JSON.stringify({}) },
     ),
 
+  /** Slide deck of one block, converted on demand (inline preview, no download). */
+  lessonSlides: (slug: string, blockId: string) =>
+    request<{ success: boolean; data: { presentationPath: string; presentationPdfPath: string | null } }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/blocks/${blockId}/slides`,
+    ),
+
+  /** The lesson's graded exam: start/resume, answer one pick, submit for a pass mark. */
+  lessonExamStart: (slug: string) =>
+    request<{ success: boolean } & LessonExamAttempt>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/exam/start`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  lessonExamAnswer: (slug: string, sessionId: string, questionId: string, letter: string | null, timeRemaining?: number) =>
+    request<{ success: boolean; answer: { questionId: string; selected: string | null } }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/exam/answer`,
+      { method: 'POST', body: JSON.stringify({ sessionId, questionId, letter, timeRemaining }) },
+    ),
+
+  lessonExamSubmit: (slug: string, sessionId: string) =>
+    request<{ success: boolean; result: LessonExamResult }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/exam/submit`,
+      { method: 'POST', body: JSON.stringify({ sessionId }) },
+    ),
+
   shop: (lang: string) => request<{ success: boolean; data: PortalShop }>(`/student/shop?lang=${lang.toUpperCase()}`),
 
   checkout: (input: CheckoutInput) =>
@@ -118,6 +147,11 @@ export const studentApi = {
 
   payments: (lang: string) =>
     request<{ success: boolean; data: PortalPayment[] }>(`/student/payments?lang=${lang.toUpperCase()}`),
+
+  results: () =>
+    request<{ success: boolean; data: { exams: PortalExamResult[]; certificates: PortalCertificate[] } }>(
+      '/student/results',
+    ),
 
   payment: (id: string, lang: string) =>
     request<{ success: boolean; data: PortalPayment; student: PortalStudent }>(

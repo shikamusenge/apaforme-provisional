@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import Spinner from '../components/Spinner';
+import { headingLevel, stripHeading } from '../lib/richText';
 import type { LessonBlockContentRow, LessonBlockImageRow, LessonBlockRow, LessonTitleRow, Question } from '../api/types';
 
 const LANGS = ['EN', 'KI', 'FR'] as const;
@@ -12,6 +13,17 @@ interface QuizRow {
   questionId: string;
   number: number;
   label: string;
+}
+
+/** The lesson's graded exam, as edited in the lesson editor (one per lesson). */
+interface ExamForm {
+  title: string;
+  description: string;
+  timerMinutes: number;
+  passPercent: number;
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+  status: 'DRAFT' | 'ACTIVE' | 'CLOSED';
 }
 
 interface LessonForm {
@@ -46,6 +58,13 @@ export default function AdminLessonEditor() {
   const [form, setForm] = useState<LessonForm | null>(null);
   const [blocks, setBlocks] = useState<LessonBlockRow[]>([]);
   const [quiz, setQuiz] = useState<QuizRow[]>([]);
+  const [exam, setExam] = useState<ExamForm | null>(null);
+  const [examQuestions, setExamQuestions] = useState<QuizRow[]>([]);
+  const [examDirty, setExamDirty] = useState(false);
+  const [savingExam, setSavingExam] = useState(false);
+  const [examSearch, setExamSearch] = useState('');
+  const [examResults, setExamResults] = useState<Question[]>([]);
+  const [examSearching, setExamSearching] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -56,6 +75,7 @@ export default function AdminLessonEditor() {
   const [results, setResults] = useState<Question[]>([]);
   const [searching, setSearching] = useState(false);
   const coverRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
 
   const labelOf = (q: Question) => {
     const en = q.contents.find((c) => c.lang === 'EN') ?? q.contents[0];
@@ -81,6 +101,8 @@ export default function AdminLessonEditor() {
           order: number;
           imagePath: string | null;
           videoPath: string | null;
+          presentationPath?: string | null;
+          presentationPdfPath?: string | null;
           images?: {
             id: string;
             path: string;
@@ -89,6 +111,18 @@ export default function AdminLessonEditor() {
           contents: { lang: string; heading: string | null; body: string | null; videoUrl: string | null }[];
         }[];
         quizItems: { questionId: string }[];
+        exam: {
+          id: string;
+          title: string;
+          description?: string | null;
+          timerMinutes: number;
+          passPercent: number;
+          numQuestions: number;
+          shuffleQuestions: boolean;
+          shuffleOptions: boolean;
+          status: 'DRAFT' | 'ACTIVE' | 'CLOSED';
+          questions: { questionId: string }[];
+        } | null;
       };
 
       const titles: LessonTitleRow[] = LANGS.map((lang) => ({ lang, title: '', summary: '' }));
@@ -127,6 +161,8 @@ export default function AdminLessonEditor() {
             order: b.order,
             imagePath: b.imagePath,
             videoPath: b.videoPath,
+            presentationPath: b.presentationPath ?? null,
+            presentationPdfPath: b.presentationPdfPath ?? null,
             images,
             contents: LANGS.map((lang) => {
               const c = b.contents.find((x) => x.lang === lang);
@@ -137,20 +173,42 @@ export default function AdminLessonEditor() {
       );
 
       const quizIds = lesson.quizItems ?? [];
-      if (quizIds.length) {
-        // fetch the picked questions so the list can show number + text
-        const params = new URLSearchParams({ perPage: '200', lang: 'EN' });
-        const qres = await api.listQuestions(token, `?${params.toString()}`);
-        const all = qres.data as Question[];
-        setQuiz(
-          quizIds
-            .map((qi) => all.find((q) => q.id === qi.questionId))
+      const exam = lesson.exam ?? null;
+      const examIds = exam ? exam.questions.map((q) => q.questionId) : [];
+      const needBank = quizIds.length > 0 || examIds.length > 0;
+      const all = needBank
+        ? ((await api.listQuestions(
+            token,
+            `?${new URLSearchParams({ perPage: '200', lang: 'EN' })}`,
+          )).data as Question[])
+        : [];
+      setQuiz(
+        quizIds
+          .map((qi) => all.find((q) => q.id === qi.questionId))
+          .filter((q): q is Question => Boolean(q))
+          .map((q) => ({ questionId: q.id, number: q.number, label: labelOf(q) })),
+      );
+      if (exam) {
+        setExam({
+          title: exam.title,
+          description: exam.description ?? '',
+          timerMinutes: exam.timerMinutes,
+          passPercent: exam.passPercent,
+          shuffleQuestions: exam.shuffleQuestions,
+          shuffleOptions: exam.shuffleOptions,
+          status: exam.status,
+        });
+        setExamQuestions(
+          examIds
+            .map((qid) => all.find((q) => q.id === qid))
             .filter((q): q is Question => Boolean(q))
             .map((q) => ({ questionId: q.id, number: q.number, label: labelOf(q) })),
         );
       } else {
-        setQuiz([]);
+        setExam(null);
+        setExamQuestions([]);
       }
+      setExamDirty(false);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -177,6 +235,34 @@ export default function AdminLessonEditor() {
       ),
     );
 
+  const contentOf = (i: number, lang: Lang) => blocks[i]?.contents.find((c) => c.lang === lang);
+
+  /** Heading dropdown writes the "#{n} " prefix into the stored heading. */
+  const setHeadingLevel = (i: number, lang: Lang, level: number) => {
+    const title = stripHeading(contentOf(i, lang)?.heading);
+    patchContent(i, lang, { heading: title ? `${'#'.repeat(level)} ${title}` : '' });
+  };
+
+  /** H1–H6 toolbar: (re)prefixes the line the caret is on (0 = plain text). */
+  const applyBodyHeading = (i: number, lang: Lang, level: number) => {
+    const ta = bodyRef.current;
+    const cur = contentOf(i, lang)?.body ?? '';
+    const start = ta ? ta.selectionStart : cur.length;
+    const lineStart = cur.lastIndexOf('\n', start - 1) + 1;
+    const nl = cur.indexOf('\n', start);
+    const lineEnd = nl === -1 ? cur.length : nl;
+    const cleaned = cur.slice(lineStart, lineEnd).replace(/^#{1,6}\s*/, '');
+    const prefix = level ? `${'#'.repeat(level)} ` : '';
+    const next = cur.slice(0, lineStart) + prefix + cleaned + cur.slice(lineEnd);
+    patchContent(i, lang, { body: next });
+    requestAnimationFrame(() => {
+      if (!ta) return;
+      const caret = Math.min(lineStart + prefix.length + Math.max(0, start - lineStart), next.length);
+      ta.focus();
+      ta.setSelectionRange(caret, caret);
+    });
+  };
+
   const moveBlock = (i: number, dir: -1 | 1) =>
     setBlocks((bs) => {
       const j = i + dir;
@@ -190,6 +276,31 @@ export default function AdminLessonEditor() {
     try {
       const up = await api.uploadLessonAsset(token, file);
       patchBlock(i, { videoPath: up.path });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const uploadBlockPresentation = async (i: number, file: File) => {
+    const block = blocks[i];
+    if (!block?.id) {
+      setError(t('admin.lesson.presentationNeedSave'));
+      return;
+    }
+    try {
+      const up = await api.uploadLessonPresentation(token, form?.id ?? '', block.id, file);
+      patchBlock(i, { presentationPath: up.presentationPath, presentationPdfPath: up.presentationPdfPath });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const removeBlockPresentation = async (i: number) => {
+    const block = blocks[i];
+    if (!block?.id) return;
+    try {
+      await api.deleteLessonPresentation(token, form?.id ?? '', block.id);
+      patchBlock(i, { presentationPath: null, presentationPdfPath: null });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -270,6 +381,81 @@ export default function AdminLessonEditor() {
       [next[i], next[j]] = [next[j], next[i]];
       return next;
     });
+
+  // ---- exam helpers (the graded exam that unlocks the next lesson) ----
+  const patchExam = (patch: Partial<ExamForm>) => {
+    setExam((e) => (e ? { ...e, ...patch } : e));
+    setExamDirty(true);
+  };
+
+  const runExamSearch = async () => {
+    setExamSearching(true);
+    try {
+      const params = new URLSearchParams({ perPage: '12', lang: 'EN' });
+      if (examSearch.trim()) params.set('search', examSearch.trim());
+      const res = await api.listQuestions(token, `?${params.toString()}`);
+      setExamResults(res.data as Question[]);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExamSearching(false);
+    }
+  };
+
+  const addExamQuestion = (q: Question) => {
+    if (examQuestions.some((x) => x.questionId === q.id)) return;
+    setExamQuestions((items) => [...items, { questionId: q.id, number: q.number, label: labelOf(q) }]);
+    setExamDirty(true);
+    setExamResults((rs) => rs.filter((r) => r.id !== q.id));
+  };
+
+  const removeExamQuestion = (i: number) => {
+    setExamQuestions((items) => items.filter((_, idx) => idx !== i));
+    setExamDirty(true);
+  };
+
+  const saveExam = async () => {
+    if (!form || !exam) return;
+    setSavingExam(true);
+    setError('');
+    setSavedMsg('');
+    try {
+      await api.saveLessonExam(token, form.id, {
+        title: exam.title.trim() || undefined,
+        description: exam.description.trim() || null,
+        timerMinutes: exam.timerMinutes,
+        passPercent: exam.passPercent,
+        numQuestions: Math.max(examQuestions.length, 1),
+        shuffleQuestions: exam.shuffleQuestions,
+        shuffleOptions: exam.shuffleOptions,
+        status: exam.status,
+        questionIds: examQuestions.map((q) => q.questionId),
+      });
+      setExamDirty(false);
+      setSavedMsg(t('admin.lessonExamSaved'));
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingExam(false);
+    }
+  };
+
+  const deleteExam = async () => {
+    if (!form || !window.confirm(t('admin.lessonExamDeleteConfirm'))) return;
+    setSavingExam(true);
+    setError('');
+    try {
+      await api.deleteLessonExam(token, form.id);
+      setExam(null);
+      setExamQuestions([]);
+      setExamDirty(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingExam(false);
+    }
+  };
 
   // ---- save ----
   const save = async () => {
@@ -502,7 +688,7 @@ export default function AdminLessonEditor() {
                   }`}
                 >
                   #{i + 1}
-                  {b.contents.find((c) => c.lang === 'EN')?.heading ? ` · ${b.contents.find((c) => c.lang === 'EN')!.heading.slice(0, 18)}` : ''}
+                  {b.contents.find((c) => c.lang === 'EN')?.heading ? ` · ${stripHeading(b.contents.find((c) => c.lang === 'EN')!.heading).slice(0, 18)}` : ''}
                 </button>
               ))}
             </div>
@@ -551,13 +737,29 @@ export default function AdminLessonEditor() {
                 </div>
 
                 <div className="grid grid-cols-12 gap-3">
-                  <div className="col-span-8">
+                  <div className="col-span-5">
                     <label className="label">{t('admin.lesson.heading')}</label>
                     <input
                       className="input"
-                      value={block.contents.find((c) => c.lang === activeLang)?.heading ?? ''}
-                      onChange={(e) => patchContent(activeBlock, activeLang, { heading: e.target.value })}
+                      value={stripHeading(block.contents.find((c) => c.lang === activeLang)?.heading)}
+                      onChange={(e) => {
+                        const level = headingLevel(block.contents.find((c) => c.lang === activeLang)?.heading);
+                        const title = e.target.value;
+                        patchContent(activeBlock, activeLang, { heading: level && title ? `${'#'.repeat(level)} ${title}` : title });
+                      }}
                     />
+                  </div>
+                  <div className="col-span-3">
+                    <label className="label">{t('admin.lesson.headingLevel')}</label>
+                    <select
+                      className="input"
+                      value={headingLevel(block.contents.find((c) => c.lang === activeLang)?.heading) ?? 2}
+                      onChange={(e) => setHeadingLevel(activeBlock, activeLang, Number(e.target.value))}
+                    >
+                      {[1, 2, 3, 4, 5, 6].map((lvl) => (
+                        <option key={lvl} value={lvl}>{`H${lvl}`}</option>
+                      ))}
+                    </select>
                   </div>
                   <div className="col-span-4">
                     <label className="label">{t('admin.lesson.videoUrl')}</label>
@@ -570,7 +772,29 @@ export default function AdminLessonEditor() {
                   </div>
                   <div className="col-span-12">
                     <label className="label">{t('admin.lesson.body')}</label>
+                    <div className="flex items-center gap-1 mb-1.5">
+                      {[1, 2, 3, 4, 5, 6].map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          title={t('admin.lesson.headingLevel')}
+                          className="px-2 py-0.5 rounded border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50"
+                          onClick={() => applyBodyHeading(activeBlock, activeLang, lvl)}
+                        >
+                          {`H${lvl}`}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="px-2 py-0.5 rounded border border-gray-200 text-xs text-gray-600 hover:bg-gray-50"
+                        onClick={() => applyBodyHeading(activeBlock, activeLang, 0)}
+                      >
+                        {t('admin.lesson.bodyPlain')}
+                      </button>
+                      <span className="text-[10px] text-gray-400 ml-1">{t('admin.lesson.headingHint')}</span>
+                    </div>
                     <textarea
+                      ref={bodyRef}
                       className="input min-h-28"
                       value={block.contents.find((c) => c.lang === activeLang)?.body ?? ''}
                       onChange={(e) => patchContent(activeBlock, activeLang, { body: e.target.value })}
@@ -668,6 +892,40 @@ export default function AdminLessonEditor() {
                       </div>
                     </div>
                   </div>
+                <div className="col-span-12">
+                    <label className="label">{t('admin.lesson.presentation')}</label>
+                    <div className="flex items-center gap-3">
+                      <div className="h-14 w-24 rounded border bg-slate-50 flex items-center justify-center text-[11px] overflow-hidden">
+                        <span className="truncate px-1 text-gray-500">
+                          {block.presentationPath ? block.presentationPath.split('/').pop() : t('common.none')}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <label className="btn-secondary text-xs cursor-pointer inline-block text-center">
+                          {t('admin.lesson.uploadPresentation')}
+                          <input
+                            type="file"
+                            accept=".ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void uploadBlockPresentation(activeBlock, f);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        {block.presentationPath && (
+                          <button
+                            type="button"
+                            className="btn-ghost !px-2 !py-1 text-xs !text-red-600"
+                            onClick={() => void removeBlockPresentation(activeBlock)}
+                          >
+                            {t('admin.q.imageRemove')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -745,6 +1003,172 @@ export default function AdminLessonEditor() {
               </div>
             ))}
           </div>
+        )}
+      </section>
+
+      {/* ---------------- Lesson exam (graded, unlocks the next lesson) ---------------- */}
+      <section className="card p-5 mt-5">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-sm font-bold text-gray-500 uppercase tracking-wide">
+            {t('admin.lessonExam')}
+          </h2>
+          {exam && (
+            <button className="btn-ghost !px-2 !py-1 text-xs !text-red-600" disabled={savingExam} onClick={() => void deleteExam()}>
+              {t('admin.lessonExamDelete')}
+            </button>
+          )}
+        </div>
+        <p className="text-xs text-gray-500 mb-3">{t('admin.lessonExamHint')}</p>
+
+        {!exam ? (
+          <div className="py-4 text-center">
+            <p className="text-sm text-gray-500 mb-3">{t('admin.lessonExamNone')}</p>
+            <button
+              className="btn-primary text-sm"
+              onClick={() => {
+                const enTitle = form?.titles.find((x) => x.lang === 'EN')?.title ?? form?.slug ?? '';
+                setExam({
+                  title: `${enTitle} — Exam`,
+                  description: '',
+                  timerMinutes: 30,
+                  passPercent: 80,
+                  shuffleQuestions: true,
+                  shuffleOptions: true,
+                  status: 'ACTIVE',
+                });
+                setExamQuestions([]);
+                setExamDirty(true);
+              }}
+            >
+              {t('admin.lessonExamCreate')}
+            </button>
+          </div>
+        ) : (
+          <>
+            {examDirty && (
+              <div className="mb-3 rounded bg-amber-50 border border-amber-200 text-amber-700 text-xs px-3 py-2">
+                {t('admin.lessonExamUnsaved')}
+              </div>
+            )}
+            <div className="grid grid-cols-12 gap-3 mb-4">
+              <div className="col-span-6">
+                <label className="label">{t('admin.exam.titleLabel')}</label>
+                <input className="input" value={exam.title} onChange={(e) => patchExam({ title: e.target.value })} />
+              </div>
+              <div className="col-span-3">
+                <label className="label">{t('admin.exam.timerLabel')}</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  value={exam.timerMinutes}
+                  onChange={(e) => patchExam({ timerMinutes: Math.max(1, Number(e.target.value) || 1) })}
+                />
+              </div>
+              <div className="col-span-3">
+                <label className="label">{t('admin.exam.passLabel')}</label>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={exam.passPercent}
+                  onChange={(e) => patchExam({ passPercent: Math.min(100, Math.max(1, Number(e.target.value) || 1)) })}
+                />
+              </div>
+              <div className="col-span-12">
+                <label className="label">{t('admin.exam.descriptionLabel')}</label>
+                <input className="input" value={exam.description} onChange={(e) => patchExam({ description: e.target.value })} />
+              </div>
+              <div className="col-span-4">
+                <label className="label">{t('admin.lessonExamStatus')}</label>
+                <select className="input" value={exam.status} onChange={(e) => patchExam({ status: e.target.value as ExamForm['status'] })}>
+                  <option value="ACTIVE">{t('admin.lessonExamActive')}</option>
+                  <option value="DRAFT">{t('admin.lessonExamDraft')}</option>
+                  <option value="CLOSED">{t('admin.lessonExamClosed')}</option>
+                </select>
+              </div>
+              <div className="col-span-4 flex items-end gap-4 pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={exam.shuffleQuestions}
+                    onChange={(e) => patchExam({ shuffleQuestions: e.target.checked })}
+                  />
+                  {t('admin.exam.shuffleLabel')}
+                </label>
+              </div>
+              <div className="col-span-4 flex items-end gap-4 pb-2">
+                <label className="flex items-center gap-2 text-sm text-gray-700">
+                  <input
+                    type="checkbox"
+                    checked={exam.shuffleOptions}
+                    onChange={(e) => patchExam({ shuffleOptions: e.target.checked })}
+                  />
+                  {t('admin.lessonExamShuffleOptions')}
+                </label>
+              </div>
+            </div>
+
+            <div className="flex gap-2 mb-4">
+              <input
+                className="input flex-1"
+                value={examSearch}
+                placeholder={t('admin.lesson.searchPlaceholder')}
+                onChange={(e) => setExamSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void runExamSearch();
+                }}
+              />
+              <button className="btn-secondary text-sm" onClick={() => void runExamSearch()} disabled={examSearching}>
+                {examSearching ? '…' : t('common.search')}
+              </button>
+            </div>
+
+            {examResults.length > 0 && (
+              <div className="border border-gray-200 rounded-lg mb-4 divide-y divide-gray-100">
+                {examResults.map((q) => (
+                  <div key={q.id} className="flex items-center gap-3 px-3 py-2">
+                    {q.imagePath ? (
+                      <img src={q.imagePath} alt="" className="h-8 w-10 object-contain border rounded bg-slate-50" />
+                    ) : (
+                      <div className="h-8 w-10 rounded border border-dashed border-gray-300" />
+                    )}
+                    <p className="flex-1 text-xs text-gray-700 truncate">{labelOf(q)}</p>
+                    <button className="btn-secondary !px-2 !py-1 text-xs" onClick={() => addExamQuestion(q)}>
+                      + {t('admin.lesson.addToQuiz')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">
+              {t('admin.lessonExamQuestions').replace('{n}', String(examQuestions.length))}
+            </p>
+            {examQuestions.length === 0 ? (
+              <p className="text-sm text-gray-500 py-3 text-center">{t('admin.lessonExamQuestionsEmpty')}</p>
+            ) : (
+              <div className="border border-gray-200 rounded-lg divide-y divide-gray-100 mb-4">
+                {examQuestions.map((q, i) => (
+                  <div key={q.questionId} className="flex items-center gap-3 px-3 py-2">
+                    <span className="font-mono text-xs text-gray-400 w-6">{i + 1}</span>
+                    <p className="flex-1 text-xs text-gray-700 truncate">{q.label}</p>
+                    <button className="btn-ghost !px-2 !py-1 text-xs !text-red-600" onClick={() => removeExamQuestion(i)}>
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-3">
+              <button className="btn-primary text-sm" disabled={savingExam || !examDirty} onClick={() => void saveExam()}>
+                {savingExam ? '…' : t('admin.lessonExamSave')}
+              </button>
+              {examDirty && <span className="text-xs text-amber-600">{t('admin.lessonExamUnsaved')}</span>}
+            </div>
+          </>
         )}
       </section>
     </div>

@@ -77,7 +77,10 @@ coursesRouter.get('/', async (req, res, next) => {
       include: {
         titles: true,
         lessonLinks: { include: { lesson: { include: { titles: true } } }, orderBy: { order: 'asc' } },
-        exams: { where: { status: 'ACTIVE' }, select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true } },
+        exams: {
+          where: { status: 'ACTIVE', lessonId: null },
+          select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true },
+        },
         _count: { select: { candidates: true } },
       },
     });
@@ -116,6 +119,9 @@ const courseSchema = z.object({
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
   order: z.number().int().optional(),
   priceRwf: z.number().int().min(0).max(100_000_000).optional().nullable(),
+  sequentialUnlock: z.boolean().optional(),
+  lessonPassPercent: z.number().min(0).max(100).optional(),
+  lessonMaxTrials: z.number().int().min(1).max(20).optional(),
   titles: z.array(titleSchema).min(1).max(3).optional(),
 });
 
@@ -147,6 +153,9 @@ adminCoursesRouter.get('/', async (_req, res, next) => {
         examCount: c._count.exams,
         candidateCount: c._count.candidates,
         priceRwf: c.priceRwf,
+        sequentialUnlock: c.sequentialUnlock,
+        lessonPassPercent: c.lessonPassPercent,
+        lessonMaxTrials: c.lessonMaxTrials,
       })),
     });
   } catch (err) {
@@ -161,7 +170,7 @@ adminCoursesRouter.get('/:id', async (req, res, next) => {
       include: {
         titles: true,
         lessonLinks: { orderBy: { order: 'asc' }, include: { lesson: { include: { titles: true } } } },
-        exams: { orderBy: { createdAt: 'asc' } },
+        exams: { where: { lessonId: null }, orderBy: { createdAt: 'asc' } },
         candidates: {
           orderBy: { lastName: 'asc' },
           select: { id: true, nationalId: true, firstName: true, lastName: true, photoPath: true, assignedExamId: true },
@@ -190,6 +199,9 @@ adminCoursesRouter.post('/', validateBody((v) => courseSchema.parse(v)), async (
           status: body.status ?? 'DRAFT',
           order: body.order ?? 0,
           priceRwf: body.priceRwf && body.priceRwf > 0 ? body.priceRwf : null,
+          sequentialUnlock: body.sequentialUnlock ?? true,
+          lessonPassPercent: body.lessonPassPercent ?? 80,
+          lessonMaxTrials: body.lessonMaxTrials ?? 3,
         },
       });
       if (body.titles?.length) {
@@ -232,6 +244,9 @@ adminCoursesRouter.put('/:id', validateBody((v) => courseSchema.partial().parse(
       if (body.status !== undefined) data.status = body.status;
       if (body.order !== undefined) data.order = body.order;
       if (body.priceRwf !== undefined) data.priceRwf = body.priceRwf && body.priceRwf > 0 ? body.priceRwf : null;
+      if (body.sequentialUnlock !== undefined) data.sequentialUnlock = body.sequentialUnlock;
+      if (body.lessonPassPercent !== undefined) data.lessonPassPercent = body.lessonPassPercent;
+      if (body.lessonMaxTrials !== undefined) data.lessonMaxTrials = body.lessonMaxTrials;
       await tx.course.update({ where: { id: req.params.id }, data });
       if (body.titles) {
         await tx.courseTitle.deleteMany({ where: { courseId: req.params.id } });

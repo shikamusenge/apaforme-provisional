@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import { AppError } from '../lib/errors.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { buildQuestionPayloads } from '../lib/questionPayload.js';
+import { ensureBlockSlides } from '../lib/lessonSlides.js';
 
 const LANGS = ['KI', 'EN', 'FR'] as const;
 type Lang = (typeof LANGS)[number];
@@ -19,6 +21,9 @@ const ASSET_DIR = path.join(process.cwd(), 'uploads', 'lessons');
 
 const IMAGE_TYPES = /^image\/(jpeg|png|webp|gif|svg\+xml)$/;
 const VIDEO_TYPES = /^video\/(mp4|webm|ogg|quicktime|x-m4v)$/;
+const PRS_TYPES = /^(application\/vnd\.ms-powerpoint|application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation|application\/octet-stream)$/;
+
+const PRS_EXT = /\.(ppt|pptx)$/i;
 
 const uploadAsset = multer({
   storage: multer.diskStorage({
@@ -28,14 +33,15 @@ const uploadAsset = multer({
     },
     filename: (_req, file, cb) => {
       const ext = (path.extname(file.originalname) || '.bin').toLowerCase().slice(0, 8);
-      const kind = VIDEO_TYPES.test(file.mimetype) ? 'v' : 'i';
+      const kind = VIDEO_TYPES.test(file.mimetype) ? 'v' : PRS_TYPES.test(file.mimetype) || PRS_EXT.test(file.originalname) ? 'p' : 'i';
       cb(null, `l-${kind}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`);
     },
   }),
   limits: { fileSize: 200 * 1024 * 1024 }, // videos can be large
   fileFilter: (_req, file, cb) => {
-    if (IMAGE_TYPES.test(file.mimetype) || VIDEO_TYPES.test(file.mimetype)) cb(null, true);
-    else cb(new AppError(400, 'Only images (jpeg/png/webp/gif/svg) or videos (mp4/webm/ogg/mov) are allowed'));
+    const isPpt = PRS_TYPES.test(file.mimetype) || PRS_EXT.test(file.originalname);
+    if (IMAGE_TYPES.test(file.mimetype) || VIDEO_TYPES.test(file.mimetype) || isPpt) cb(null, true);
+    else cb(new AppError(400, 'Only images (jpeg/png/webp/gif/svg), videos (mp4/webm/ogg/mov) or PowerPoint files (.ppt/.pptx) are allowed'));
   },
 });
 
@@ -98,15 +104,25 @@ export function blockImagesDto(
 }
 
 // ---------------------------------------------------------------------------
-// Public: /api/lessons — published lessons only
+// Public: /api/lessons — published lessons that belong to a free course only.
+// Lessons inside a paid course stay private (students reach them via the portal).
 // ---------------------------------------------------------------------------
 export const lessonsRouter = Router();
+
+const freePublishedLesson: Prisma.LessonWhereInput = {
+  status: 'PUBLISHED',
+  courses: {
+    some: {
+      course: { status: 'PUBLISHED', OR: [{ priceRwf: null }, { priceRwf: 0 }] },
+    },
+  },
+};
 
 lessonsRouter.get('/', async (req, res, next) => {
   try {
     const lang = parseLang(req.query.lang);
     const lessons = await prisma.lesson.findMany({
-      where: { status: 'PUBLISHED' },
+      where: freePublishedLesson,
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       include: {
         titles: true,
@@ -131,6 +147,20 @@ lessonsRouter.get('/', async (req, res, next) => {
   }
 });
 
+/** A PUBLISHED lesson that is public material: it sits in a free, published course. */
+async function publicLessonBySlug(slug: string) {
+  const lesson = await prisma.lesson.findUnique({
+    where: { slug },
+    select: { id: true, status: true, courses: { select: { course: { select: { status: true, priceRwf: true } } } } },
+  });
+  if (!lesson || lesson.status !== 'PUBLISHED') throw new AppError(404, 'Lesson not found');
+  const isPublic = lesson.courses.some(
+    (c) => c.course.status === 'PUBLISHED' && (c.course.priceRwf === null || c.course.priceRwf === 0),
+  );
+  if (!isPublic) throw new AppError(404, 'Lesson not found');
+  return lesson;
+}
+
 lessonsRouter.get('/:slug', async (req, res, next) => {
   try {
     const lang = parseLang(req.query.lang);
@@ -146,7 +176,7 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
       },
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
-    if (lesson.status !== 'PUBLISHED') throw new AppError(404, 'Lesson not found');
+    await publicLessonBySlug(req.params.slug);
 
     const questions = await buildQuestionPayloads(lesson.quizItems.map((q) => q.questionId));
 
@@ -164,6 +194,8 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
           order: b.order,
           imagePath: b.imagePath,
           videoPath: b.videoPath,
+          presentationPath: b.presentationPath,
+          presentationPdfPath: b.presentationPdfPath,
           images: blockImagesDto(b, lang),
           heading: pickLang(b.contents, lang, 'heading') ?? '',
           body: pickLang(b.contents, lang, 'body') ?? '',
@@ -173,6 +205,17 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
         quiz: questions,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Convert (once) and return the slide deck of one block so the reader can
+// preview it inline instead of downloading the .ppt file.
+lessonsRouter.get('/:slug/blocks/:blockId/slides', async (req, res, next) => {
+  try {
+    const lesson = await publicLessonBySlug(req.params.slug);
+    res.json({ success: true, data: await ensureBlockSlides(lesson.id, req.params.blockId) });
   } catch (err) {
     next(err);
   }
@@ -242,6 +285,18 @@ adminLessonsRouter.get('/', async (_req, res, next) => {
         titles: true,
         blocks: { orderBy: { order: 'asc' }, include: { contents: true } },
         quizItems: { orderBy: { order: 'asc' }, select: { questionId: true } },
+        exam: {
+          select: {
+            id: true,
+            title: true,
+            timerMinutes: true,
+            passPercent: true,
+            numQuestions: true,
+            shuffleQuestions: true,
+            shuffleOptions: true,
+            status: true,
+          },
+        },
       },
     });
     res.json({
@@ -258,6 +313,7 @@ adminLessonsRouter.get('/', async (_req, res, next) => {
         titleFr: pickLang(l.titles, 'FR', 'title') ?? '',
         blockCount: l.blocks.length,
         quizCount: l.quizItems.length,
+        exam: l.exam,
       })),
     });
   } catch (err) {
@@ -276,6 +332,9 @@ adminLessonsRouter.get('/:id', async (req, res, next) => {
           include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
         },
         quizItems: { orderBy: { order: 'asc' }, select: { questionId: true } },
+        exam: {
+          include: { questions: { orderBy: { order: 'asc' }, select: { questionId: true, order: true } } },
+        },
       },
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
@@ -384,6 +443,8 @@ adminLessonsRouter.put('/:id/blocks', validateBody((v) => blocksSchema.parse(v))
     for (const b of lesson.blocks) {
       if (b.imagePath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.imagePath);
       if (b.videoPath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.videoPath);
+      if (b.presentationPath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.presentationPath);
+      if (b.presentationPdfPath?.startsWith(ASSET_PREFIX)) beforeAssets.add(b.presentationPdfPath);
       for (const img of b.images) if (img.path.startsWith(ASSET_PREFIX)) beforeAssets.add(img.path);
     }
 
@@ -451,6 +512,8 @@ adminLessonsRouter.put('/:id/blocks', validateBody((v) => blocksSchema.parse(v))
     for (const b of after) {
       if (b.imagePath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.imagePath);
       if (b.videoPath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.videoPath);
+      if (b.presentationPath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.presentationPath);
+      if (b.presentationPdfPath?.startsWith(ASSET_PREFIX)) liveAssets.add(b.presentationPdfPath);
       for (const img of b.images) if (img.path.startsWith(ASSET_PREFIX)) liveAssets.add(img.path);
     }
     for (const p of beforeAssets) if (!liveAssets.has(p)) removeManagedAsset(p);
@@ -498,6 +561,97 @@ adminLessonsRouter.put('/:id/quiz', validateBody((v) => quizSchema.parse(v)), as
   }
 });
 
+// The graded, timed exam a student must pass before the next lesson opens.
+// One exam per lesson; the course's lessonPassPercent seeds the pass mark.
+const lessonExamSchema = z.object({
+  title: z.string().min(1).max(200).optional(),
+  description: z.string().max(2000).optional().nullable(),
+  timerMinutes: z.number().int().min(1).max(600).optional(),
+  passPercent: z.number().min(1).max(100).optional(),
+  numQuestions: z.number().int().min(1).max(200).optional(),
+  shuffleQuestions: z.boolean().optional(),
+  shuffleOptions: z.boolean().optional(),
+  status: z.enum(['DRAFT', 'ACTIVE', 'CLOSED']).optional(),
+  questionIds: z.array(z.string().min(1)).max(200).optional(),
+});
+
+adminLessonsRouter.put('/:id/exam', validateBody((v) => lessonExamSchema.parse(v)), async (req, res, next) => {
+  try {
+    const body = req.body as z.infer<typeof lessonExamSchema>;
+    const lesson = await prisma.lesson.findUnique({
+      where: { id: req.params.id },
+      include: { titles: true, exam: true, courses: { select: { course: { select: { lessonPassPercent: true } } } } },
+    });
+    if (!lesson) throw new AppError(404, 'Lesson not found');
+
+    let questionIds: string[] | undefined;
+    if (body.questionIds) {
+      const unique = [...new Set(body.questionIds)];
+      const found = await prisma.question.findMany({ where: { id: { in: unique } }, select: { id: true } });
+      const known = new Set(found.map((q) => q.id));
+      const missing = unique.filter((id) => !known.has(id));
+      if (missing.length) throw new AppError(400, `Unknown question(s): ${missing.length}`);
+      questionIds = unique;
+    }
+
+    const defaultPass = lesson.courses[0]?.course.lessonPassPercent ?? 80;
+    const defaultTitle = `${pickLang(lesson.titles, 'EN', 'title') ?? lesson.slug} — Exam`;
+
+    const exam = await prisma.$transaction(async (tx) => {
+      const base = {
+        title: body.title?.trim() || lesson.exam?.title || defaultTitle,
+        description: body.description !== undefined ? body.description : lesson.exam?.description ?? null,
+        timerMinutes: body.timerMinutes ?? lesson.exam?.timerMinutes ?? 30,
+        passPercent: body.passPercent ?? lesson.exam?.passPercent ?? defaultPass,
+        numQuestions: body.numQuestions ?? lesson.exam?.numQuestions ?? (questionIds?.length || 10),
+        shuffleQuestions: body.shuffleQuestions ?? lesson.exam?.shuffleQuestions ?? true,
+        shuffleOptions: body.shuffleOptions ?? lesson.exam?.shuffleOptions ?? true,
+        status: body.status ?? lesson.exam?.status ?? 'ACTIVE',
+      };
+
+      let saved;
+      if (lesson.exam) {
+        saved = await tx.exam.update({ where: { id: lesson.exam.id }, data: base });
+      } else {
+        saved = await tx.exam.create({
+          data: { ...base, lessonId: lesson.id, courseId: null, isFinal: false, priceRwf: null },
+        });
+      }
+
+      if (questionIds) {
+        await tx.examQuestion.deleteMany({ where: { examId: saved.id } });
+        if (questionIds.length) {
+          await tx.examQuestion.createMany({
+            data: questionIds.map((questionId, order) => ({ examId: saved.id, questionId, order })),
+          });
+        }
+      }
+      return tx.exam.findUnique({
+        where: { id: saved.id },
+        include: { questions: { orderBy: { order: 'asc' }, select: { questionId: true, order: true } } },
+      });
+    });
+
+    res.json({ success: true, data: exam });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminLessonsRouter.delete('/:id/exam', async (req, res, next) => {
+  try {
+    const exam = await prisma.exam.findUnique({ where: { lessonId: req.params.id }, select: { id: true } });
+    if (!exam) {
+      res.json({ success: true });
+      return;
+    }
+    await prisma.exam.delete({ where: { id: exam.id } });
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Upload an image or video once; the returned path is attached to a cover or block.
 adminLessonsRouter.post('/asset', uploadAsset.single('file'), async (req, res, next) => {
   try {
@@ -506,6 +660,60 @@ adminLessonsRouter.post('/asset', uploadAsset.single('file'), async (req, res, n
       success: true,
       data: { path: `${ASSET_PREFIX}${req.file.filename}`, kind: VIDEO_TYPES.test(req.file.mimetype) ? 'video' : 'image' },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Attach a PowerPoint file to a block; the server also renders it to a PDF for
+// in-browser reading (the PDF path is returned alongside the .ppt path).
+adminLessonsRouter.post(
+  '/:id/blocks/:blockId/presentation',
+  uploadAsset.single('file'),
+  async (req, res, next) => {
+    try {
+      if (!req.file) throw new AppError(400, 'No file uploaded');
+      const block = await prisma.lessonBlock.findFirst({ where: { id: req.params.blockId, lessonId: req.params.id } });
+      if (!block) throw new AppError(404, 'Block not found');
+
+      const pptUrl = `${ASSET_PREFIX}${req.file.filename}`;
+      if (block.presentationPath?.startsWith(ASSET_PREFIX)) removeManagedAsset(block.presentationPath);
+      if (block.presentationPdfPath?.startsWith(ASSET_PREFIX)) removeManagedAsset(block.presentationPdfPath);
+
+      const abs = path.join(process.cwd(), pptUrl.replace(/^\//, ''));
+      try {
+        const { convertPresentationToPdf } = await import('../lib/slides.js');
+        const pdfAbs = await convertPresentationToPdf(abs);
+        const pdfUrl = pdfAbs
+          ? `${ASSET_PREFIX}${path.basename(pdfAbs)}`
+          : null;
+        const saved = await prisma.lessonBlock.update({
+          where: { id: block.id },
+          data: { presentationPath: pptUrl, presentationPdfPath: pdfUrl },
+          select: { id: true, presentationPath: true, presentationPdfPath: true },
+        });
+        res.status(201).json({ success: true, data: saved });
+      } catch (err) {
+        removeManagedAsset(pptUrl);
+        next(err);
+      }
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+adminLessonsRouter.delete('/:id/blocks/:blockId/presentation', async (req, res, next) => {
+  try {
+    const block = await prisma.lessonBlock.findFirst({ where: { id: req.params.blockId, lessonId: req.params.id } });
+    if (!block) throw new AppError(404, 'Block not found');
+    removeManagedAsset(block.presentationPath);
+    removeManagedAsset(block.presentationPdfPath);
+    await prisma.lessonBlock.update({
+      where: { id: block.id },
+      data: { presentationPath: null, presentationPdfPath: null },
+    });
+    res.json({ success: true });
   } catch (err) {
     next(err);
   }
@@ -523,6 +731,8 @@ adminLessonsRouter.delete('/:id', async (req, res, next) => {
     for (const b of lesson.blocks) {
       removeManagedAsset(b.imagePath);
       removeManagedAsset(b.videoPath);
+      removeManagedAsset(b.presentationPath);
+      removeManagedAsset(b.presentationPdfPath);
       for (const img of b.images) removeManagedAsset(img.path);
     }
     res.json({ success: true });

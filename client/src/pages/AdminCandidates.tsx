@@ -14,6 +14,10 @@ const emptyForm = {
   photoPath: '',
   phone: '',
   password: '',
+  purchasedTrials: '',
+  maxTrials: '',
+  durationMinutes: '',
+  status: 'ACTIVE' as 'ACTIVE' | 'BLOCKED',
 };
 
 export default function AdminCandidates() {
@@ -22,9 +26,11 @@ export default function AdminCandidates() {
   const [rows, setRows] = useState<Candidate[]>([]);
   const [total, setTotal] = useState(0);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Candidate | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -35,6 +41,9 @@ export default function AdminCandidates() {
   const [assignSel, setAssignSel] = useState<Record<string, string>>({});
   const [actingPc, setActingPc] = useState<string | null>(null);
   const [assignDetail, setAssignDetail] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState<string | null>(null);
+  const [historyData, setHistoryData] = useState<{ exams: unknown[]; lessons: unknown[] } | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const refreshEvent = useCallback(() => window.dispatchEvent(new Event('admin:refresh')), []);
 
   const load = useCallback(async () => {
@@ -43,6 +52,7 @@ export default function AdminCandidates() {
     try {
       const params = new URLSearchParams({ page: String(page), perPage: '20' });
       if (search) params.set('search', search);
+      if (statusFilter) params.set('status', statusFilter);
       const [res, pcsRes] = await Promise.all([
         api.listCandidates(token, `?${params.toString()}`),
         api.listPcs(token),
@@ -55,7 +65,7 @@ export default function AdminCandidates() {
     } finally {
       setLoading(false);
     }
-  }, [token, search, page]);
+  }, [token, search, statusFilter, page]);
 
   const assignCandidatePc = async (candidateId: string, pcId: string) => {
     if (!pcId) return;
@@ -111,6 +121,10 @@ export default function AdminCandidates() {
       photoPath: c.photoPath ?? '',
       phone: c.phone ?? '',
       password: '',
+      purchasedTrials: String(c.purchasedTrials ?? 0),
+      maxTrials: c.maxTrials != null ? String(c.maxTrials) : '',
+      durationMinutes: c.durationMinutes != null ? String(c.durationMinutes) : '',
+      status: c.status,
     });
     setPhotoFile(null);
     setModalOpen(true);
@@ -120,7 +134,7 @@ export default function AdminCandidates() {
     setSaving(true);
     setError('');
     try {
-      const payload = {
+      const payload: Record<string, unknown> = {
         nationalId: form.nationalId.trim(),
         firstName: form.firstName.trim(),
         lastName: form.lastName.trim(),
@@ -129,6 +143,12 @@ export default function AdminCandidates() {
         phone: form.phone.trim() || undefined,
         password: form.password.trim() || undefined,
       };
+      if (editing) {
+        payload.status = form.status;
+        if (form.purchasedTrials.trim() !== '') payload.purchasedTrials = Number(form.purchasedTrials);
+        payload.maxTrials = form.maxTrials.trim() === '' ? null : Number(form.maxTrials);
+        payload.durationMinutes = form.durationMinutes.trim() === '' ? null : Number(form.durationMinutes);
+      }
       let id: string;
       if (editing) {
         await api.updateCandidate(token, editing.id, payload);
@@ -171,6 +191,70 @@ export default function AdminCandidates() {
     }
   };
 
+  const toggleStatus = async (c: Candidate) => {
+    const next = c.status === 'ACTIVE' ? 'BLOCKED' : 'ACTIVE';
+    if (next === 'BLOCKED' && !window.confirm(t('admin.cand.blockConfirm').replace('{name}', `${c.firstName} ${c.lastName}`))) return;
+    setActingPc(c.id);
+    setError('');
+    try {
+      await api.updateCandidate(token, c.id, { status: next });
+      await load();
+      refreshEvent();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setActingPc(null);
+    }
+  };
+
+  const resetPassword = async (c: Candidate) => {
+    const pw = window.prompt(t('admin.cand.resetPwPrompt').replace('{name}', `${c.firstName} ${c.lastName}`));
+    if (pw === null) return;
+    if (pw.trim().length < 6) {
+      setError(t('admin.cand.shortPassword'));
+      return;
+    }
+    setActingPc(c.id);
+    setError('');
+    try {
+      await api.updateCandidate(token, c.id, { password: pw.trim() });
+      setNotice(t('admin.cand.resetPwDone').replace('{name}', `${c.firstName} ${c.lastName}`));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setActingPc(null);
+    }
+  };
+
+  const openHistory = async (c: Candidate) => {
+    setHistoryOpen(c.id);
+    setHistoryLoading(true);
+    setHistoryData(null);
+    try {
+      const res = await api.candidateHistory(token, c.id);
+      const data = res.data as { exams: unknown[]; lessons: unknown[] };
+      setHistoryData(data);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const resetLessons = async (c: Candidate) => {
+    if (!window.confirm(t('admin.cand.resetLessonsConfirm').replace('{name}', `${c.firstName} ${c.lastName}`))) return;
+    setActingPc(c.id);
+    setError('');
+    try {
+      const res = await api.resetCandidateLessons(token, c.id);
+      setNotice(t('admin.cand.resetLessonsDone').replace('{n}', String(res.lessonsReset)));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setActingPc(null);
+    }
+  };
+
   return (
     <div className="p-6 max-w-7xl mx-auto">
       <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
@@ -185,11 +269,21 @@ export default function AdminCandidates() {
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
           />
+          <select
+            className="input !w-40"
+            value={statusFilter}
+            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+          >
+            <option value="">{t('common.all')}</option>
+            <option value="ACTIVE">{t('admin.cand.statusActive')}</option>
+            <option value="BLOCKED">{t('admin.cand.statusBlocked')}</option>
+          </select>
           <button className="btn-primary" onClick={openCreate}>+ {t('common.add')}</button>
         </div>
       </div>
 
       {error && <p className="text-sm text-red-600 mb-4 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{error}</p>}
+      {notice && <p className="text-sm text-emerald-700 mb-4 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{notice}</p>}
 
       {loading ? (
         <Spinner label={t('common.loading')} />
@@ -294,6 +388,26 @@ export default function AdminCandidates() {
                       {t('admin.assignTitle')}
                     </button>
                     <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => openEdit(c)}>{t('common.edit')}</button>
+                    <button
+                      className="btn-ghost !px-2 !py-1 text-xs"
+                      onClick={() => void toggleStatus(c)}
+                      disabled={actingPc === c.id}
+                    >
+                      {actingPc === c.id ? '…' : c.status === 'ACTIVE' ? t('admin.cand.block') : t('admin.cand.unblock')}
+                    </button>
+                    <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => void resetPassword(c)}>
+                      {t('admin.cand.resetPw')}
+                    </button>
+                    <button className="btn-ghost !px-2 !py-1 text-xs" onClick={() => void openHistory(c)}>
+                      {t('admin.cand.history')}
+                    </button>
+                    <button
+                      className="btn-ghost !px-2 !py-1 text-xs"
+                      onClick={() => void resetLessons(c)}
+                      disabled={actingPc === c.id}
+                    >
+                      {actingPc === c.id ? '…' : t('admin.cand.resetLessons')}
+                    </button>
                     <button className="btn-ghost !px-2 !py-1 text-xs !text-red-600" onClick={() => void remove(c)} disabled={!!c.pc}>
                       {t('common.delete')}
                     </button>
@@ -311,6 +425,72 @@ export default function AdminCandidates() {
         <span className="text-sm text-gray-600">{t('common.page')} {page}</span>
         <button className="btn-secondary !py-1 text-xs" disabled={page * 20 >= total} onClick={() => setPage((p) => p + 1)}>→</button>
       </div>
+
+      {/* Per-candidate history: exam attempts + lesson progress */}
+      {historyOpen && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" onClick={() => setHistoryOpen(null)}>
+          <div className="bg-white rounded-xl w-full max-w-2xl max-h-[85vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b flex items-center justify-between">
+              <h3 className="font-bold text-gray-900">{t('admin.cand.history')}</h3>
+              <button className="text-gray-400 hover:text-gray-600 text-xl" onClick={() => setHistoryOpen(null)}>×</button>
+            </div>
+            <div className="overflow-y-auto flex-1 p-4 space-y-4">
+              {historyLoading || !historyData ? (
+                <Spinner />
+              ) : (
+                <>
+                  <section>
+                    <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">{t('portal.results.exams')}</h4>
+                    {historyData.exams.length === 0 ? (
+                      <p className="text-sm text-gray-500">{t('admin.cand.historyEmptyExams')}</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {(historyData.exams as { id: string; examTitle: string; passed: boolean; scorePercent: number; correctCount: number; totalQuestions: number; awardedAt: string; pcCode: string | null }[]).map((r) => (
+                          <div key={r.id} className="flex items-center justify-between gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-gray-800 truncate">{r.examTitle}</p>
+                              <p className="text-[11px] text-gray-500">
+                                {r.correctCount}/{r.totalQuestions} · {new Date(r.awardedAt).toLocaleString()}
+                                {r.pcCode ? ` · ${r.pcCode}` : ''}
+                              </p>
+                            </div>
+                            <span className={`text-xs font-bold rounded-full px-2.5 py-1 shrink-0 ${r.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                              {r.scorePercent}% {r.passed ? t('admin.pass') : t('admin.fail')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  <section>
+                    <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">{t('portal.results.lessons')}</h4>
+                    {historyData.lessons.length === 0 ? (
+                      <p className="text-sm text-gray-500">{t('admin.cand.historyEmptyLessons')}</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {(historyData.lessons as { lessonId: string; lessonSlug: string; contentRead: boolean; bestPercent: number | null; quizAttempts: number; completedAt: string | null }[]).map((l) => (
+                          <div key={l.lessonId} className="flex items-center justify-between gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">
+                            <p className="font-mono text-xs text-gray-700 truncate">{l.lessonSlug}</p>
+                            <div className="flex gap-2 shrink-0 text-xs">
+                              <span className={l.contentRead ? 'text-emerald-600 font-semibold' : 'text-gray-400'}>
+                                {t('portal.results.read')}
+                              </span>
+                              <span className="text-gray-600">{l.quizAttempts}×</span>
+                              <span className={l.bestPercent != null && l.bestPercent >= 80 ? 'text-emerald-600 font-semibold' : 'text-gray-600'}>
+                                {l.bestPercent != null ? `${l.bestPercent}%` : '—'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Course / exam / rules editor */}
       {assignDetail && (
@@ -383,9 +563,52 @@ export default function AdminCandidates() {
                 />
                 <p className="text-[10px] text-gray-400 mt-1">{t('admin.cand.passwordHint')}</p>
               </div>
+              {editing && (
+                <>
+                  <div>
+                    <label className="label">{t('admin.cand.boughtTrials')}</label>
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      value={form.purchasedTrials}
+                      onChange={(e) => setForm({ ...form, purchasedTrials: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">{t('admin.trials')}</label>
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      placeholder="—"
+                      value={form.maxTrials}
+                      onChange={(e) => setForm({ ...form, maxTrials: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">{t('admin.duration')}</label>
+                    <input
+                      className="input"
+                      inputMode="numeric"
+                      placeholder="—"
+                      value={form.durationMinutes}
+                      onChange={(e) => setForm({ ...form, durationMinutes: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="label">{t('adm.col.status')}</label>
+                    <select
+                      className="input"
+                      value={form.status}
+                      onChange={(e) => setForm({ ...form, status: e.target.value as 'ACTIVE' | 'BLOCKED' })}
+                    >
+                      <option value="ACTIVE">{t('admin.cand.statusActive')}</option>
+                      <option value="BLOCKED">{t('admin.cand.statusBlocked')}</option>
+                    </select>
+                  </div>
+                </>
+              )}
               <div className="col-span-2">
-                <label className="label">{t('admin.cand.photo')}</label>
-                <div className="flex items-center gap-3">
+                <label className="label">{t('admin.cand.photo')}</label>                <div className="flex items-center gap-3">
                   <input ref={fileRef} type="file" accept="image/*" className="hidden"
                     onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)} />
                   <button type="button" className="btn-secondary text-xs" onClick={() => fileRef.current?.click()}>

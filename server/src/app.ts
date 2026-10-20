@@ -18,6 +18,8 @@ import { adminLessonsRouter, lessonsRouter } from './routes/lessonRoutes.js';
 import { adminCoursesRouter, coursesRouter } from './routes/courseRoutes.js';
 import studentRouter from './routes/studentRoutes.js';
 import adminPaymentsRouter from './routes/paymentRoutes.js';
+import adminUserRoutes from './routes/adminUserRoutes.js';
+import analyticsRoutes from './routes/analyticsRoutes.js';
 import paymentsCallbackRouter from './routes/paymentCallback.js';
 
 export const app = express();
@@ -51,6 +53,7 @@ app.use('/api/admin/questions', questionRoutes);
 app.use('/api/admin/exams', examRoutes);
 app.use('/api/admin/pcs', adminPcRoutes);
 app.use('/api/admin/monitor', monitorRoutes);
+app.use('/api/admin/analytics', analyticsRoutes);
 app.use('/api/lessons', lessonsRouter);
 app.use('/api/admin/lessons', adminLessonsRouter);
 app.use('/api/courses', coursesRouter);
@@ -59,6 +62,7 @@ app.use('/api/pc', pcRoutes);
 app.use('/api/pc', learningRouter);
 app.use('/api/student', studentRouter);
 app.use('/api/admin/payments', adminPaymentsRouter);
+app.use('/api/admin/users', adminUserRoutes);
 // Public gateway webhooks — must stay outside /api/admin and the student auth.
 app.use('/api/payments', paymentsCallbackRouter);
 

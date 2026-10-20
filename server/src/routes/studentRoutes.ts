@@ -9,6 +9,15 @@ import { validateBody } from '../middleware/validate.js';
 import { requireStudent, type AuthedRequest } from '../middleware/auth.js';
 import { buildQuestionPayloads } from '../lib/questionPayload.js';
 import { blockImagesDto } from './lessonRoutes.js';
+import { ensureBlockSlides, kickBlockSlides } from '../lib/lessonSlides.js';
+import { lessonGate } from '../lib/lessonGate.js';
+import {
+  lessonExamStates,
+  lessonExamState,
+  startLessonExam,
+  saveLessonExamAnswer,
+  submitLessonExam,
+} from '../lib/lessonExam.js';
 import { availableProviders, gatewayFor } from '../lib/payments/index.js';
 import { markPaymentFailed, markPaymentPaid } from '../lib/payments/fulfil.js';
 
@@ -92,6 +101,8 @@ async function recomputeProgress(candidateId: string, lessonId: string): Promise
   const correct = answered.filter((a) => a.isCorrect).length;
   const complete = quizCount > 0 && answered.length === quizCount;
   const percent = complete ? Math.round((correct / quizCount) * 100) : null;
+  // Count one attempt each time a run is first completed (reset clears lastPercent).
+  const justCompleted = complete && progress.lastPercent === null;
 
   return prisma.lessonProgress.update({
     where: { id: progress.id },
@@ -99,6 +110,7 @@ async function recomputeProgress(candidateId: string, lessonId: string): Promise
       answeredCount: answered.length,
       correctCount: correct,
       lastPercent: percent,
+      quizAttempts: justCompleted ? progress.quizAttempts + 1 : progress.quizAttempts,
       bestPercent:
         percent !== null && (progress.bestPercent === null || percent > progress.bestPercent) ? percent : progress.bestPercent,
       completedAt: progress.contentRead && complete ? (progress.completedAt ?? new Date()) : progress.completedAt,
@@ -319,8 +331,8 @@ studentRouter.get('/courses', async (req, res, next) => {
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
       include: {
         titles: true,
-        _count: { select: { lessonLinks: true, exams: true } },
-        exams: { where: { status: 'ACTIVE' }, select: { id: true, priceRwf: true } },
+        _count: { select: { lessonLinks: true } },
+        exams: { where: { status: 'ACTIVE', lessonId: null }, select: { id: true, priceRwf: true } },
       },
     });
     const accessRows = await prisma.courseAccess.findMany({ where: { candidateId: student.id } });
@@ -336,13 +348,19 @@ studentRouter.get('/courses', async (req, res, next) => {
             where: { courseId: c.id },
             select: { lessonId: true },
           });
-          const progresses = await prisma.lessonProgress.findMany({
-            where: { candidateId: student.id, lessonId: { in: lessons.map((l) => l.lessonId) } },
-          });
-          const quizCounts = await prisma.lessonQuizItem.groupBy({ by: ['lessonId'], where: { lessonId: { in: lessons.map((l) => l.lessonId) } }, _count: true });
+          const lessonIds = lessons.map((l) => l.lessonId);
+          const [progresses, quizCounts, examStates] = await Promise.all([
+            prisma.lessonProgress.findMany({
+              where: { candidateId: student.id, lessonId: { in: lessonIds } },
+            }),
+            prisma.lessonQuizItem.groupBy({ by: ['lessonId'], where: { lessonId: { in: lessonIds } }, _count: true }),
+            lessonExamStates(student.id, lessonIds),
+          ]);
           const countOf = new Map(quizCounts.map((q) => [q.lessonId, q._count]));
           const percents = lessons.map((l) => {
             const p = progresses.find((x) => x.lessonId === l.lessonId);
+            const examState = examStates.get(l.lessonId);
+            if (examState) return examState.passed ? 100 : p?.contentRead ? 50 : 0;
             return lessonPercent(p as ProgressRow | undefined, countOf.get(l.lessonId) ?? 0);
           });
           percent = Math.round(percents.reduce((a, b) => a + b, 0) / percents.length);
@@ -356,7 +374,7 @@ studentRouter.get('/courses', async (req, res, next) => {
           priceRwf: c.priceRwf,
           hasAccess,
           lessonCount: c._count.lessonLinks,
-          examCount: c._count.exams,
+          examCount: c.exams.length,
           percent,
         };
       }),
@@ -379,7 +397,10 @@ studentRouter.get('/course/:slug', async (req, res, next) => {
           orderBy: { order: 'asc' },
           include: { lesson: { include: { titles: true, _count: { select: { blocks: true, quizItems: true } } } } },
         },
-        exams: { where: { status: 'ACTIVE' }, select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true, priceRwf: true } },
+        exams: {
+          where: { status: 'ACTIVE', lessonId: null },
+          select: { id: true, title: true, numQuestions: true, timerMinutes: true, passPercent: true, priceRwf: true },
+        },
       },
     });
     if (!course || course.status !== 'PUBLISHED') throw new AppError(404, 'Course not found');
@@ -389,12 +410,42 @@ studentRouter.get('/course/:slug', async (req, res, next) => {
     const progresses = hasAccess
       ? await prisma.lessonProgress.findMany({ where: { candidateId: student.id, lessonId: { in: lessonIds } } })
       : [];
+    const examStates = hasAccess ? await lessonExamStates(student.id, lessonIds) : new Map();
 
+    const passPercent = course.lessonPassPercent;
+    let prevPassed = true;
     const lessons = course.lessonLinks
       .filter((l) => l.lesson.status === 'PUBLISHED')
       .map((l, i) => {
         const quizCount = l.lesson._count.quizItems;
         const p = progresses.find((x) => x.lessonId === l.lesson.id);
+        const examState = examStates.get(l.lesson.id) ?? null;
+        const passed = examState
+          ? examState.passed
+          : p
+            ? quizCount === 0
+              ? p.contentRead
+              : p.bestPercent !== null && p.bestPercent >= passPercent
+            : false;
+        const unlocked = !course.sequentialUnlock || prevPassed;
+        prevPassed = passed;
+
+        const baseProgress = progressDto(
+          (p as ProgressRow | undefined) ?? {
+            contentRead: false,
+            answeredCount: 0,
+            correctCount: 0,
+            bestPercent: null,
+            lastPercent: null,
+            quizAttempts: 0,
+            completedAt: null,
+          },
+          quizCount,
+        );
+        const progress = examState
+          ? { ...baseProgress, percent: examState.passed ? 100 : baseProgress.contentRead ? 50 : 0 }
+          : baseProgress;
+
         return {
           position: i + 1,
           id: l.lesson.id,
@@ -405,18 +456,13 @@ studentRouter.get('/course/:slug', async (req, res, next) => {
           summary: pickLang(l.lesson.titles, lang, 'summary') ?? '',
           blockCount: l.lesson._count.blocks,
           quizCount,
-          progress: progressDto(
-            (p as ProgressRow | undefined) ?? {
-              contentRead: false,
-              answeredCount: 0,
-              correctCount: 0,
-              bestPercent: null,
-              lastPercent: null,
-              quizAttempts: 0,
-              completedAt: null,
-            },
-            quizCount,
-          ),
+          exam: examState ? examState.exam : null,
+          unlocked,
+          passed,
+          attemptsUsed: examState ? examState.attemptsUsed : (p?.quizAttempts ?? 0),
+          maxTrials: examState ? examState.maxTrials : course.lessonMaxTrials,
+          passPercent: examState ? examState.passPercent : passPercent,
+          progress,
         };
       });
 
@@ -428,6 +474,11 @@ studentRouter.get('/course/:slug', async (req, res, next) => {
         category: course.category,
         priceRwf: course.priceRwf,
         hasAccess,
+        settings: {
+          sequentialUnlock: course.sequentialUnlock,
+          lessonPassPercent: course.lessonPassPercent,
+          lessonMaxTrials: course.lessonMaxTrials,
+        },
         title: pickLang(course.titles, lang, 'title') ?? course.code,
         summary: pickLang(course.titles, lang, 'summary') ?? '',
         lessons,
@@ -450,6 +501,10 @@ studentRouter.get('/course/lesson/:slug', async (req, res, next) => {
     const student = await studentOf(req);
     const lang = parseLang(req.query.lang);
     const lessonRef = await loadLesson(student.id, req.params.slug);
+    const gate = await lessonGate(student.id, lessonRef.id);
+    if (gate.locked) {
+      throw new AppError(403, gate.lockedReason ?? 'Lesson locked');
+    }
 
     const lesson = await prisma.lesson.findUnique({
       where: { id: lessonRef.id },
@@ -464,12 +519,18 @@ studentRouter.get('/course/lesson/:slug', async (req, res, next) => {
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
 
-    const [questions, saved, progress] = await Promise.all([
+    const [questions, saved, progress, examState] = await Promise.all([
       buildQuestionPayloads(lesson.quizItems.map((q) => q.questionId)),
       prisma.lessonQuizAnswer.findMany({ where: { candidateId: student.id, lessonId: lesson.id } }),
       prisma.lessonProgress.findUnique({ where: { candidateId_lessonId: { candidateId: student.id, lessonId: lesson.id } } }),
+      lessonExamState(student.id, lesson.id),
     ]);
     const savedByQuestion = new Map(saved.map((a) => [a.questionId, a]));
+
+    // self-heal: turn a raw .ppt into a previewable PDF in the background
+    for (const b of lesson.blocks) {
+      if (b.presentationPath && !b.presentationPdfPath) kickBlockSlides(lesson.id, b.id);
+    }
 
     res.json({
       success: true,
@@ -485,12 +546,26 @@ studentRouter.get('/course/lesson/:slug', async (req, res, next) => {
           order: b.order,
           imagePath: b.imagePath,
           videoPath: b.videoPath,
+          presentationPath: b.presentationPath,
+          presentationPdfPath: b.presentationPdfPath,
           images: blockImagesDto(b, lang),
           heading: pickLang(b.contents, lang, 'heading') ?? '',
           body: pickLang(b.contents, lang, 'body') ?? '',
           videoUrl: pickLang(b.contents, lang, 'videoUrl') ?? null,
         })),
         quiz: questions.map((q) => ({ ...q, selected: savedByQuestion.get(q.id)?.selectedLetter ?? null })),
+        gate: {
+          courseId: gate.course?.id ?? null,
+          courseCode: gate.course?.code ?? null,
+          position: gate.position,
+          total: gate.total,
+          passed: gate.passed,
+          attemptsUsed: gate.attemptsUsed,
+          maxTrials: gate.maxTrials,
+          passPercent: gate.passPercent,
+          previousSlug: gate.previousSlug,
+        },
+        exam: examState,
         progress: progressDto(
           progress ?? {
             contentRead: false,
@@ -514,6 +589,8 @@ studentRouter.post('/course/lesson/:slug/read', validateBody((v) => z.object({})
   try {
     const student = await studentOf(req);
     const lessonRef = await loadLesson(student.id, req.params.slug);
+    const gate = await lessonGate(student.id, lessonRef.id);
+    if (gate.locked) throw new AppError(403, gate.lockedReason ?? 'Lesson locked');
 
     await prisma.lessonProgress.upsert({
       where: { candidateId_lessonId: { candidateId: student.id, lessonId: lessonRef.id } },
@@ -548,6 +625,8 @@ studentRouter.post('/course/lesson/:slug/answer', validateBody((v) => answerSche
   try {
     const student = await studentOf(req);
     const lessonRef = await loadLesson(student.id, req.params.slug);
+    const gate = await lessonGate(student.id, lessonRef.id);
+    if (gate.locked) throw new AppError(403, gate.lockedReason ?? 'Lesson locked');
 
     const inQuiz = await prisma.lessonQuizItem.findFirst({
       where: { lessonId: lessonRef.id, questionId: req.body.questionId },
@@ -595,16 +674,148 @@ studentRouter.post('/course/lesson/:slug/reset', validateBody((v) => z.object({}
   try {
     const student = await studentOf(req);
     const lessonRef = await loadLesson(student.id, req.params.slug);
+    const gate = await lessonGate(student.id, lessonRef.id);
+    if (gate.locked) throw new AppError(403, gate.lockedReason ?? 'Lesson locked');
+    if (gate.passed) throw new AppError(403, 'You already passed this lesson.');
 
     await prisma.lessonQuizAnswer.deleteMany({ where: { candidateId: student.id, lessonId: lessonRef.id } });
     await prisma.lessonProgress.upsert({
       where: { candidateId_lessonId: { candidateId: student.id, lessonId: lessonRef.id } },
-      update: { quizAttempts: { increment: 1 }, answeredCount: 0, correctCount: 0, lastPercent: null },
-      create: { candidateId: student.id, lessonId: lessonRef.id, quizAttempts: 1 },
+      update: { answeredCount: 0, correctCount: 0, lastPercent: null },
+      create: { candidateId: student.id, lessonId: lessonRef.id },
     });
     const quizCount = await prisma.lessonQuizItem.count({ where: { lessonId: lessonRef.id } });
     const fresh = await recomputeProgress(student.id, lessonRef.id);
     res.json({ success: true, progress: progressDto(fresh, quizCount) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Slide deck of one block, converted on demand so it previews instead of downloading. */
+studentRouter.get('/course/lesson/:slug/blocks/:blockId/slides', async (req, res, next) => {
+  try {
+    const student = await studentOf(req);
+    const lessonRef = await loadLesson(student.id, req.params.slug);
+    res.json({ success: true, data: await ensureBlockSlides(lessonRef.id, req.params.blockId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- lesson exams (portal) ----------
+
+const lessonExamAnswerSchema = z.object({
+  sessionId: z.string().min(1),
+  questionId: z.string().min(1),
+  letter: z.enum(['A', 'B', 'C', 'D']).nullable().optional(),
+  timeRemaining: z.number().int().min(0).optional(),
+});
+
+const lessonExamSubmitSchema = z.object({ sessionId: z.string().min(1) });
+
+studentRouter.post(
+  '/course/lesson/:slug/exam/start',
+  validateBody((v) => z.object({}).passthrough().parse(v)),
+  async (req, res, next) => {
+    try {
+      const student = await studentOf(req);
+      const lessonRef = await loadLesson(student.id, req.params.slug);
+      const gate = await lessonGate(student.id, lessonRef.id);
+      if (gate.locked) throw new AppError(403, gate.lockedReason ?? 'Lesson locked');
+
+      const payload = await startLessonExam(student.id, lessonRef.id, null);
+      res.json({ success: true, ...payload });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentRouter.post(
+  '/course/lesson/:slug/exam/answer',
+  validateBody((v) => lessonExamAnswerSchema.parse(v)),
+  async (req, res, next) => {
+    try {
+      const student = await studentOf(req);
+      await loadLesson(student.id, req.params.slug);
+
+      const answer = await saveLessonExamAnswer(
+        student.id,
+        req.body.sessionId,
+        req.body.questionId,
+        (req.body.letter ?? null) as Letter | null,
+        req.body.timeRemaining,
+      );
+      res.json({ success: true, answer: { questionId: answer.questionId, selected: answer.selectedLetter } });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+studentRouter.post(
+  '/course/lesson/:slug/exam/submit',
+  validateBody((v) => lessonExamSubmitSchema.parse(v)),
+  async (req, res, next) => {
+    try {
+      const student = await studentOf(req);
+      await loadLesson(student.id, req.params.slug);
+
+      const result = await submitLessonExam(student.id, req.body.sessionId);
+      res.json({ success: true, result });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ---------- my results ----------
+
+studentRouter.get('/results', async (req, res, next) => {
+  try {
+    const student = await studentOf(req);
+    const [results, certificates] = await Promise.all([
+      prisma.examResult.findMany({
+        where: { session: { candidateId: student.id, exam: { lessonId: null } } },
+        include: {
+          session: { include: { exam: { select: { id: true, title: true, passPercent: true, numQuestions: true, courseId: true } } } },
+        },
+        orderBy: { awardedAt: 'desc' },
+      }),
+      prisma.certificate.findMany({
+        where: { candidateId: student.id },
+        include: { course: { select: { id: true, code: true } } },
+        orderBy: { awardedAt: 'desc' },
+      }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        exams: results.map((r) => ({
+          id: r.id,
+          sessionId: r.sessionId,
+          examId: r.session.exam.id,
+          examTitle: r.session.exam.title,
+          courseId: r.session.exam.courseId,
+          passed: r.passed,
+          scorePercent: r.scorePercent,
+          correctCount: r.correctCount,
+          totalQuestions: r.totalQuestions,
+          awardedAt: r.awardedAt,
+        })),
+        certificates: certificates.map((c) => ({
+          id: c.id,
+          courseId: c.courseId,
+          courseCode: c.course?.code ?? null,
+          sessionId: c.sessionId,
+          scorePercent: c.scorePercent,
+          awardedAt: c.awardedAt,
+          serial: c.serial,
+        })),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -623,7 +834,7 @@ studentRouter.get('/shop', async (req, res, next) => {
         include: { titles: true, _count: { select: { lessonLinks: true } } },
       }),
       prisma.exam.findMany({
-        where: { status: 'ACTIVE', priceRwf: { gt: 0 } },
+        where: { status: 'ACTIVE', lessonId: null, priceRwf: { gt: 0 } },
         orderBy: { createdAt: 'asc' },
         include: { course: { select: { titles: true } } },
       }),
@@ -692,7 +903,7 @@ studentRouter.post('/checkout', validateBody((v) => checkoutSchema.parse(v)), as
     } else {
       if (!body.examId) throw new AppError(400, 'Pick an exam to buy trials for.');
       const exam = await prisma.exam.findUnique({ where: { id: body.examId } });
-      if (!exam || exam.status !== 'ACTIVE') throw new AppError(404, 'Exam not found or not active.');
+      if (!exam || exam.status !== 'ACTIVE' || exam.lessonId) throw new AppError(404, 'Exam not found or not active.');
       if (!exam.priceRwf || exam.priceRwf <= 0) throw new AppError(400, 'Trials for this exam are not for sale.');
       trials = body.trials ?? 1;
       amount = exam.priceRwf * trials;

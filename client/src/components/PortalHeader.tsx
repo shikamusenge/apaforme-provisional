@@ -21,6 +21,7 @@ export default function PortalHeader() {
   const nav = [
     { to: '/portal', label: t('portal.dashboard'), icon: '🏠', end: true },
     { to: '/portal/shop', label: t('portal.shop'), icon: '🛒', end: false },
+    { to: '/portal/results', label: t('portal.results'), icon: '📊', end: false },
     { to: '/portal/payments', label: t('portal.payments'), icon: '🧾', end: false },
   ];
 

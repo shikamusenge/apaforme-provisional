@@ -70,40 +70,65 @@ export default function PortalCourse() {
               </div>
             ) : (
               <div className="space-y-2">
-                {course.lessons.map((l) => (
-                  <Link
-                    key={l.id}
-                    to={`/portal/lesson/${l.slug}`}
-                    state={{ courseCode: course.code }}
-                    className="card px-4 py-3 flex items-center gap-3 hover:border-brand-300 transition-colors"
-                  >
-                    <span className="h-8 w-8 shrink-0 rounded-full bg-brand-50 text-brand-700 flex items-center justify-center text-xs font-black">
-                      {l.position}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-gray-900 truncate">{l.title}</p>
-                      <p className="text-[11px] text-gray-400">
-                        {t('portal.sectionsCount').replace('{n}', String(l.blockCount))}
-                        {l.quizCount > 0 && ` · ${t('portal.questionsCount').replace('{n}', String(l.quizCount))}`}
-                      </p>
-                    </div>
-                    <div className="text-right shrink-0">
+                {course.lessons.map((l) =>
+                  l.unlocked ? (
+                    <Link
+                      key={l.id}
+                      to={`/portal/lesson/${l.slug}`}
+                      state={{ courseCode: course.code }}
+                      className="card px-4 py-3 flex items-center gap-3 hover:border-brand-300 transition-colors"
+                    >
                       <span
-                        className={`text-xs font-black ${
-                          l.progress.percent === 100 ? 'text-emerald-600' : l.progress.percent > 0 ? 'text-brand-700' : 'text-gray-400'
+                        className={`h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-xs font-black ${
+                          l.passed ? 'bg-emerald-50 text-emerald-700' : 'bg-brand-50 text-brand-700'
                         }`}
                       >
-                        {l.progress.percent}%
+                        ✓
                       </span>
-                      <div className="h-1.5 w-16 rounded-full bg-gray-100 overflow-hidden mt-1">
-                        <div
-                          className={`h-full ${l.progress.percent === 100 ? 'bg-emerald-500' : 'bg-brand-500'}`}
-                          style={{ width: `${l.progress.percent}%` }}
-                        />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-gray-900 truncate">{l.title}</p>
+                        <p className="text-[11px] text-gray-400">
+                          {t('portal.sectionsCount').replace('{n}', String(l.blockCount))}
+                          {l.quizCount > 0 && ` · ${t('portal.questionsCount').replace('{n}', String(l.quizCount))}`}
+                          {!l.passed && l.maxTrials > 0 && (
+                            <span className={`ml-2 font-bold ${l.attemptsUsed >= l.maxTrials ? 'text-red-600' : 'text-amber-600'}`}>
+                              {t('portal.attemptsLeft').replace('{n}', String(Math.max(0, l.maxTrials - l.attemptsUsed)))}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span
+                          className={`text-xs font-black ${
+                            l.progress.percent === 100 ? 'text-emerald-600' : l.progress.percent > 0 ? 'text-brand-700' : 'text-gray-400'
+                          }`}
+                        >
+                          {l.progress.percent}%
+                        </span>
+                        <div className="h-1.5 w-16 rounded-full bg-gray-100 overflow-hidden mt-1">
+                          <div
+                            className={`h-full ${l.progress.percent === 100 ? 'bg-emerald-500' : 'bg-brand-500'}`}
+                            style={{ width: `${l.progress.percent}%` }}
+                          />
+                        </div>
+                      </div>
+                    </Link>
+                  ) : (
+                    <div key={l.id} className="card px-4 py-3 flex items-center gap-3 bg-gray-50 opacity-80">
+                      <span className="h-8 w-8 shrink-0 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center text-xs">
+                        🔒
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-gray-400 truncate">{l.title}</p>
+                        <p className="text-[11px] text-gray-400">
+                          {l.maxTrials > 0 && !l.passed && l.attemptsUsed >= l.maxTrials
+                            ? t('portal.attemptsLocked')
+                            : t('portal.sequentialLocked')}
+                        </p>
                       </div>
                     </div>
-                  </Link>
-                ))}
+                  ),
+                )}
                 {course.lessons.length === 0 && (
                   <div className="card p-8 text-center text-sm text-gray-500">{t('portal.noLessons')}</div>
                 )}

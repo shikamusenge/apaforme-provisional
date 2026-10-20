@@ -1,18 +1,23 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useI18n } from '../i18n';
 import LanguageSwitcher from './LanguageSwitcher';
 import LessonVideo from './LessonVideo';
+import LessonExamRunner from './LessonExamRunner';
+import PresenterView from './PresenterView';
+import { RichText, Heading, stripHeading } from '../lib/richText';
 import type {
   ExamQuestionPayload,
   LearnCourse as LearnCourseData,
   LearnLessonDetail,
   LearnProgress,
+  LessonExamAttempt,
+  LessonExamResult,
 } from '../api/types';
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
 type Letter = (typeof LETTERS)[number];
-type Tab = 'content' | 'exercise' | 'progress';
+type Tab = 'content' | 'exercise' | 'exam' | 'progress';
 
 export interface LessonPresenterProps {
   /** The course the lesson belongs to; supplies the back link and neighbours. */
@@ -27,6 +32,16 @@ export interface LessonPresenterProps {
   answer: (questionId: string, letter: Letter) => Promise<LearnProgress>;
   markRead: () => Promise<LearnProgress>;
   reset: () => Promise<LearnProgress>;
+  /** The lesson's graded exam (station + portal supply their own calls). */
+  examStart?: () => Promise<LessonExamAttempt>;
+  examAnswer?: (sessionId: string, questionId: string, letter: Letter | null, timeRemaining: number) => Promise<void>;
+  examSubmit?: (sessionId: string) => Promise<LessonExamResult>;
+  /** After an attempt: reload the lesson so the pass/unlock state is fresh. */
+  onExamFinished?: () => void | Promise<void>;
+  /** "Continue" once the exam is passed. */
+  onExamContinue?: () => void;
+  /** Turn a block's .ppt into an inline PDF preview (converted on demand). */
+  slides?: (lessonSlug: string, blockId: string) => Promise<{ presentationPath: string; presentationPdfPath: string | null } | null>;
 }
 
 /**
@@ -45,12 +60,21 @@ export default function LessonPresenter({
   answer,
   markRead,
   reset,
+  examStart,
+  examAnswer,
+  examSubmit,
+  onExamFinished,
+  onExamContinue,
+  slides,
 }: LessonPresenterProps) {
   const { t, lang } = useI18n();
+  const navigate = useNavigate();
 
   const [tab, setTab] = useState<Tab>('content');
   /** which block is on screen — the content tab presents one block at a time */
   const [step, setStep] = useState(0);
+  /** the current slide surface, so it can be presented full screen */
+  const slideRef = useRef<HTMLDivElement>(null);
   /** letter picked per question — seeded from the server so a refresh resumes */
   const [picked, setPicked] = useState<Record<string, Letter>>({});
   /** questions already graded (answered at least once) and now locked */
@@ -88,6 +112,11 @@ export default function LessonPresenter({
   const total = quiz.length;
   const answered = liveProgress.answeredCount;
   const score = liveProgress.correctCount;
+
+  // A lesson with its own exam replaces the practice exercise with the graded
+  // exam: passing it is what unlocks the next lesson.
+  const examState = lesson.exam ?? null;
+  const hasExam = Boolean(examState && examStart && examAnswer && examSubmit);
 
   const neighbours = (() => {
     if (!course) return { prev: null, next: null };
@@ -141,6 +170,15 @@ export default function LessonPresenter({
   const stepIndex = Math.min(step, Math.max(blocks.length - 1, 0));
   const block = blocks[stepIndex];
   const goTo = (i: number) => setStep(Math.max(0, Math.min(i, blocks.length - 1)));
+
+  const presentSlide = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (slideRef.current) await slideRef.current.requestFullscreen();
+    } catch {
+      /* full screen refused — inline presentation keeps working */
+    }
+  };
 
   // ← / → walk through the blocks while presenting the content
   useEffect(() => {
@@ -201,13 +239,18 @@ export default function LessonPresenter({
               <div className="flex-1 min-w-0">
                 <p className="text-[11px] font-semibold text-slate-300 truncate">
                   {t('learn.stepOf').replace('{i}', String(stepIndex + 1)).replace('{n}', String(blocks.length))}
-                  {block?.heading && <span className="text-slate-500"> · {block.heading}</span>}
+                  {block?.heading && <span className="text-slate-500"> · {stripHeading(block.heading)}</span>}
                 </p>
                 <div className="flex gap-1 mt-1">
                   {blocks.map((b, i) => (
-                    <span
+                    <button
                       key={b.id}
-                      className={`h-1 flex-1 rounded-full transition-colors ${i <= stepIndex ? 'bg-brand-500' : 'bg-slate-700'}`}
+                      type="button"
+                      onClick={() => goTo(i)}
+                      className={`h-1.5 flex-1 rounded-full transition-colors ${
+                        i <= stepIndex ? 'bg-brand-500' : 'bg-slate-700 hover:bg-slate-600'
+                      }`}
+                      aria-label={t('learn.stepOf').replace('{i}', String(i + 1)).replace('{n}', String(blocks.length))}
                     />
                   ))}
                 </div>
@@ -254,7 +297,7 @@ export default function LessonPresenter({
                     {t('learn.sections').replace('{n}', String(blocks.length))}
                   </span>
                   <span className="text-[11px] font-semibold text-gray-500 bg-slate-100 rounded-full px-2.5 py-1">
-                    {t('learn.questions').replace('{n}', String(lesson.quiz.length))}
+                    {t('learn.questions').replace('{n}', String(hasExam ? (examState?.exam.numQuestions ?? 0) : lesson.quiz.length))}
                   </span>
                   <span className="text-[11px] font-semibold text-brand-700 bg-brand-50 rounded-full px-2.5 py-1">
                     {liveProgress.percent}%
@@ -274,7 +317,7 @@ export default function LessonPresenter({
             >
               {t('learn.tab.content')}
             </button>
-            {total > 0 && (
+            {!hasExam && total > 0 && (
               <button
                 onClick={() => setTab('exercise')}
                 className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
@@ -282,6 +325,17 @@ export default function LessonPresenter({
                 }`}
               >
                 {t('learn.tab.exercise')} ({answered}/{total})
+              </button>
+            )}
+            {hasExam && (
+              <button
+                onClick={() => setTab('exam')}
+                className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                  tab === 'exam' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+                }`}
+              >
+                {t('learn.tab.exam')}
+                {examState?.passed && <span className="ml-1.5">✓</span>}
               </button>
             )}
             <button
@@ -301,15 +355,29 @@ export default function LessonPresenter({
                 <div className="card p-8 text-center text-sm text-gray-500">{t('lesson.noContent')}</div>
               ) : (
                 <>
-                  <section className="card p-5">
+                  <section ref={slideRef} className="slide-stage">
+                    <div key={stepIndex} className="slide-stage-inner card p-5 animate-slide-in">
                     <div className="flex items-start justify-between gap-3 mb-3">
-                      <h2 className="text-xl font-bold text-gray-900 flex items-start gap-2 leading-snug">
+                      <Heading
+                        text={block.heading}
+                        fallback={lesson.title}
+                        defaultClassName="text-xl font-bold"
+                        className="text-gray-900 flex items-start gap-2 leading-snug"
+                      >
                         <span className="text-brand-500 text-sm font-black mt-1.5">{stepIndex + 1}</span>
-                        <span>{block.heading || lesson.title}</span>
-                      </h2>
-                      <span className="text-xs font-semibold text-gray-400 shrink-0 mt-1.5">
-                        {stepIndex + 1}/{blocks.length}
-                      </span>
+                      </Heading>
+                      <div className="flex items-center gap-2 shrink-0 mt-1.5">
+                        <span className="text-xs font-semibold text-gray-400">
+                          {stepIndex + 1}/{blocks.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void presentSlide()}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-brand-300 hover:text-brand-700 transition-colors"
+                        >
+                          ⛶ {t('learn.present')}
+                        </button>
+                      </div>
                     </div>
 
                     {(block.images ?? []).length > 0 && (
@@ -335,13 +403,26 @@ export default function LessonPresenter({
                       </div>
                     )}
 
-                    {block.body && <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">{block.body}</div>}
+                    {block.body && (
+                      <RichText text={block.body} className="text-sm text-gray-700 leading-relaxed whitespace-pre-line" />
+                    )}
                     <div className="mt-3">
                       <LessonVideo url={block.videoUrl} path={block.videoPath} />
                     </div>
-                    {!block.heading && !block.body && !(block.images ?? []).length && !block.videoUrl && !block.videoPath && (
-                      <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{stepIndex + 1})</p>
-                    )}
+                    <PresenterView
+                      presentationPath={block.presentationPath}
+                      presentationPdfPath={block.presentationPdfPath}
+                      resolve={
+                        block.presentationPath && !block.presentationPdfPath && slides
+                          ? () => slides(lesson.slug, block.id)
+                          : undefined
+                      }
+                    />
+                    {!block.heading && !block.body && !(block.images ?? []).length && !block.videoUrl && !block.videoPath &&
+                      !block.presentationPath && (
+                        <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{stepIndex + 1})</p>
+                      )}
+                    </div>
                   </section>
 
                   {/* walk through the blocks */}
@@ -359,6 +440,9 @@ export default function LessonPresenter({
                       </button>
                     )}
                   </div>
+                  {blocks.length > 1 && (
+                    <p className="text-center text-[11px] text-gray-400 mt-3">⌨ {t('learn.keyboardHint')}</p>
+                  )}
 
                   {/* last block: read it, then carry on */}
                   {stepIndex === blocks.length - 1 && (
@@ -385,7 +469,7 @@ export default function LessonPresenter({
           )}
 
           {/* ---------------- Exercise: all questions on one page ---------------- */}
-          {tab === 'exercise' && (
+          {tab === 'exercise' && !hasExam && (
             <div>
               <div className="card p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="text-sm text-gray-600">
@@ -399,8 +483,23 @@ export default function LessonPresenter({
                         .replace('{total}', String(total))}
                     </span>
                   )}
+                  {lesson.gate?.passed && (
+                    <span className="ml-3 font-bold text-emerald-700">
+                      ✓ {t('learn.passed').replace('{n}', String(Math.round(lesson.gate.passPercent)))}
+                    </span>
+                  )}
                 </div>
-                {answered > 0 && (
+                {answered > 0 && !lesson.gate?.passed && lesson.gate && lesson.gate.maxTrials > 0 && (
+                  lesson.gate.attemptsUsed >= lesson.gate.maxTrials ? (
+                    <span className="text-xs font-bold text-red-600">{t('learn.attemptsLocked')}</span>
+                  ) : (
+                    <button className="btn-secondary text-xs" onClick={() => void doReset()}>
+                      ↺ {t('learn.retry')} ({lesson.gate.maxTrials - lesson.gate.attemptsUsed}
+                      {t('learn.attemptsLeftSuffix')})
+                    </button>
+                  )
+                )}
+                {answered > 0 && lesson.gate && lesson.gate.maxTrials === 0 && (
                   <button className="btn-secondary text-xs" onClick={() => void doReset()}>
                     ↺ {t('learn.retry')}
                   </button>
@@ -480,6 +579,23 @@ export default function LessonPresenter({
             </div>
           )}
 
+          {/* ---------------- Exam: the graded, timed attempt ---------------- */}
+          {tab === 'exam' && hasExam && examState && examStart && examAnswer && examSubmit && (
+            <LessonExamRunner
+              exam={examState.exam}
+              state={examState}
+              start={examStart}
+              answer={examAnswer}
+              submit={examSubmit}
+              onFinished={() => void onExamFinished?.()}
+              onContinue={() => {
+                if (onExamContinue) onExamContinue();
+                else if (neighbours.next) navigate(lessonHref(neighbours.next.slug));
+                else navigate(backHref);
+              }}
+            />
+          )}
+
           {/* ---------------- Progress ---------------- */}
           {tab === 'progress' && (
             <div className="space-y-4">
@@ -503,28 +619,59 @@ export default function LessonPresenter({
                     {t('learn.markRead')}
                   </div>
                 </div>
-                <div className="card p-4 text-center">
-                  <div className="text-xl font-black text-gray-900">
-                    {answered}/{total}
-                  </div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
-                    {t('learn.tab.exercise')}
-                  </div>
-                </div>
-                <div className="card p-4 text-center">
-                  <div className="text-xl font-black text-emerald-600">
-                    {liveProgress.bestPercent !== null ? `${Math.round(liveProgress.bestPercent)}%` : '—'}
-                  </div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
-                    {t('learn.best')}
-                  </div>
-                </div>
-                <div className="card p-4 text-center">
-                  <div className="text-xl font-black text-gray-900">{liveProgress.quizAttempts}</div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
-                    {t('learn.attempts')}
-                  </div>
-                </div>
+                {hasExam && examState ? (
+                  <>
+                    <div className="card p-4 text-center">
+                      <div className={`text-xl font-black ${examState.passed ? 'text-emerald-600' : 'text-gray-900'}`}>
+                        {examState.passed ? '✓' : examState.bestPercent !== null ? `${Math.round(examState.bestPercent)}%` : '—'}
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.tab.exam')}
+                      </div>
+                    </div>
+                    <div className="card p-4 text-center">
+                      <div className="text-xl font-black text-gray-900">
+                        {examState.maxTrials > 0
+                          ? `${examState.attemptsUsed}/${examState.maxTrials}`
+                          : examState.attemptsUsed}
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.attempts')}
+                      </div>
+                    </div>
+                    <div className="card p-4 text-center">
+                      <div className="text-xl font-black text-brand-700">{Math.round(examState.passPercent)}%</div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.exam.passMark')}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="card p-4 text-center">
+                      <div className="text-xl font-black text-gray-900">
+                        {answered}/{total}
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.tab.exercise')}
+                      </div>
+                    </div>
+                    <div className="card p-4 text-center">
+                      <div className="text-xl font-black text-emerald-600">
+                        {liveProgress.bestPercent !== null ? `${Math.round(liveProgress.bestPercent)}%` : '—'}
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.best')}
+                      </div>
+                    </div>
+                    <div className="card p-4 text-center">
+                      <div className="text-xl font-black text-gray-900">{liveProgress.quizAttempts}</div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 mt-1">
+                        {t('learn.attempts')}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {answered > 0 && (

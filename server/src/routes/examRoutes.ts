@@ -20,12 +20,14 @@ const examSchema = z.object({
   status: z.enum(['DRAFT', 'ACTIVE', 'CLOSED']).optional(),
   courseId: z.string().optional().nullable(),
   priceRwf: z.number().int().min(0).max(100_000_000).optional().nullable(),
+  isFinal: z.boolean().optional(),
 });
 
 router.get('/', async (_req, res, next) => {
   try {
     const [exams, finished] = await Promise.all([
       prisma.exam.findMany({
+        where: { lessonId: null }, // lesson exams are edited from the lesson editor
         orderBy: { createdAt: 'desc' },
         include: {
           course: { select: { id: true, code: true, titles: true } },
@@ -350,7 +352,22 @@ router.get('/:id/results', async (req, res, next) => {
           : null,
       };
     }).reverse();
-    res.json({ success: true, data });
+
+    const passedCount = results.filter((r) => r.passed).length;
+    const sum = results.reduce((a, b) => a + b.scorePercent, 0);
+    const uniqueCandidates = new Set(results.map((r) => r.session.candidateId)).size;
+    res.json({
+      success: true,
+      data,
+      summary: {
+        attempts: results.length,
+        candidates: uniqueCandidates,
+        passed: passedCount,
+        passRate: results.length ? Math.round((passedCount / results.length) * 100) : 0,
+        avgScore: results.length ? Math.round(sum / results.length) : 0,
+        bestScore: results.length ? Math.max(...results.map((r) => r.scorePercent)) : 0,
+      },
+    });
   } catch (err) {
     next(err);
   }

@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from './lib/prisma.js';
 import { config } from './config.js';
 import { toLanguage } from './utils/helpers.js';
+import { ensureGazetteLessons } from './seedLessons.js';
 
 export async function ensureAdmin() {
   const username = config.admin.username;
@@ -114,12 +115,12 @@ async function ensureDemoLesson() {
 async function main() {
   await ensureAdmin();
 
-  const sampleExam = await prisma.exam.findFirst({ where: { title: 'RNP Provisional Test' } });
+  const sampleExam = await prisma.exam.findFirst({ where: { title: 'APAFORME DS Provisional Test' } });
   if (!sampleExam) {
     await prisma.exam.create({
       data: {
-        title: 'RNP Provisional Test',
-        description: 'Official mock of the RNP provisional driving written test.',
+        title: 'APAFORME DS Provisional Test',
+        description: 'Official mock of the APAFORME DS provisional driving written test.',
         timerMinutes: 30,
         passPercent: 80,
         numQuestions: 40,
@@ -132,6 +133,7 @@ async function main() {
   }
 
   await ensureDemoLesson();
+  await ensureGazetteLessons();
 
   console.log('[seed] Done.');
 }

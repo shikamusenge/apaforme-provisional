@@ -22,10 +22,24 @@ interface Form {
   order: number;
   status: 'DRAFT' | 'PUBLISHED';
   priceRwf: number;
+  sequentialUnlock: boolean;
+  lessonPassPercent: number;
+  lessonMaxTrials: number;
   titles: CourseTitleRow[];
 }
 
-const blankForm = (): Form => ({ id: null, code: '', category: '', order: 0, status: 'DRAFT', priceRwf: 0, titles: blankTitles() });
+const blankForm = (): Form => ({
+  id: null,
+  code: '',
+  category: '',
+  order: 0,
+  status: 'DRAFT',
+  priceRwf: 0,
+  sequentialUnlock: true,
+  lessonPassPercent: 80,
+  lessonMaxTrials: 3,
+  titles: blankTitles(),
+});
 
 const titleOf = (s: AdminCourseSummary) => s.titleEn || s.titleKi || s.titleFr || s.code;
 
@@ -99,6 +113,9 @@ export default function AdminCourses() {
         order: d.order,
         status: d.status,
         priceRwf: d.priceRwf ?? 0,
+        sequentialUnlock: d.sequentialUnlock,
+        lessonPassPercent: d.lessonPassPercent,
+        lessonMaxTrials: d.lessonMaxTrials,
         titles,
       });
       setFormOpen(true);
@@ -126,6 +143,9 @@ export default function AdminCourses() {
         order: form.order,
         status: form.status,
         priceRwf: form.priceRwf > 0 ? form.priceRwf : null,
+        sequentialUnlock: form.sequentialUnlock,
+        lessonPassPercent: form.lessonPassPercent,
+        lessonMaxTrials: form.lessonMaxTrials,
         titles: form.titles.filter((x) => x.title.trim()).map((x) => ({ lang: x.lang, title: x.title.trim(), summary: x.summary.trim() || null })),
       };
       if (form.id) await api.updateCourse(token, form.id, payload);
@@ -386,6 +406,45 @@ export default function AdminCourses() {
               ) : (
                 <p className="text-[10px] text-gray-400">{t('admin.pricing.freeHint')}</p>
               )}
+            </div>
+
+            <div className="mb-4 rounded-lg border border-gray-200 p-3">
+              <label className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={form.sequentialUnlock}
+                  onChange={(e) => setForm({ ...form, sequentialUnlock: e.target.checked })}
+                />
+                {t('admin.course.sequentialUnlock')}
+              </label>
+              <p className="text-[10px] text-gray-400 mt-1 mb-3">{t('admin.course.sequentialHint')}</p>
+              <div className="grid grid-cols-2 gap-3 max-w-md">
+                <div>
+                  <label className="label">{t('admin.course.passPercent')}</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    max={100}
+                    disabled={!form.sequentialUnlock}
+                    value={form.lessonPassPercent}
+                    onChange={(e) => setForm({ ...form, lessonPassPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })}
+                  />
+                </div>
+                <div>
+                  <label className="label">{t('admin.course.maxTrials')}</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={1}
+                    max={20}
+                    disabled={!form.sequentialUnlock}
+                    value={form.lessonMaxTrials}
+                    onChange={(e) => setForm({ ...form, lessonMaxTrials: Math.min(20, Math.max(1, Number(e.target.value) || 1)) })}
+                  />
+                </div>
+              </div>
             </div>
 
             <div className="mb-4">

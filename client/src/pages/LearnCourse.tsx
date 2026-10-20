@@ -8,9 +8,23 @@ import type { LearnCourse as LearnCourseData, LearnLessonSummary } from '../api/
 
 const token = () => localStorage.getItem('pcToken') ?? '';
 
-/** Status pill: not started / content read / everything done. */
+/** Status pill: locked / not started / content read / passed / everything done. */
 function StatusChip({ lesson, label }: { lesson: LearnLessonSummary; label: (k: string) => string }) {
   const { progress, quizCount } = lesson;
+  if (!lesson.unlocked) {
+    return (
+      <span className="shrink-0 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-1">
+        🔒 {label('learn.status.locked')}
+      </span>
+    );
+  }
+  if (lesson.passed) {
+    return (
+      <span className="shrink-0 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-1">
+        ✓ {label('learn.status.passed')}
+      </span>
+    );
+  }
   const done = progress.contentRead && (quizCount === 0 || progress.answeredCount === quizCount);
   if (done) {
     return (
@@ -58,9 +72,10 @@ export default function LearnCourse() {
     load();
   }, [load]);
 
-  /** First lesson that is not fully done — where "Continue" should take them. */
+  /** First unlocked lesson that is not fully done — where "Continue" should take them. */
   const nextLesson = course?.lessons.find(
-    (l) => !(l.progress.contentRead && (l.quizCount === 0 || l.progress.answeredCount === l.quizCount)),
+    (l) =>
+      l.unlocked && !(l.progress.contentRead && (l.quizCount === 0 || l.progress.answeredCount === l.quizCount)),
   );
 
   if (loading) {
@@ -139,39 +154,77 @@ export default function LearnCourse() {
               <div className="card p-8 text-center text-sm text-gray-500">{t('lesson.empty')}</div>
             ) : (
               <div className="space-y-3">
-                {course.lessons.map((l) => (
-                  <Link
-                    key={l.id}
-                    to={`/learn/${l.slug}`}
-                    className="card p-4 flex gap-4 hover:shadow-md transition-shadow group"
-                  >
-                    <div className="h-9 w-9 shrink-0 rounded-full bg-brand-50 border border-brand-200 text-brand-700 flex items-center justify-center font-bold text-sm group-hover:bg-brand-600 group-hover:text-white group-hover:border-brand-600 transition-colors">
-                      {l.position}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-bold text-gray-900 leading-snug">{l.title}</h3>
-                        <StatusChip lesson={l} label={t} />
+                {course.lessons.map((l) => {
+                  const row = (
+                    <>
+                      <div
+                        className={`h-9 w-9 shrink-0 rounded-full border flex items-center justify-center font-bold text-sm transition-colors ${
+                          l.unlocked
+                            ? 'bg-brand-50 border-brand-200 text-brand-700 group-hover:bg-brand-600 group-hover:text-white group-hover:border-brand-600'
+                            : 'bg-gray-50 border-gray-200 text-gray-400'
+                        }`}
+                      >
+                        {l.unlocked ? l.position : '🔒'}
                       </div>
-                      {l.summary && <p className="text-xs text-gray-500 mt-1 line-clamp-2">{l.summary}</p>}
-                      <p className="text-[11px] text-gray-400 mt-1.5">
-                        {t('learn.sections').replace('{n}', String(l.blockCount))} ·{' '}
-                        {t('learn.questions').replace('{n}', String(l.quizCount))}
-                        {l.progress.bestPercent !== null && (
-                          <span className="ml-2 font-bold text-emerald-600">
-                            {t('learn.best')}: {Math.round(l.progress.bestPercent)}%
-                          </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className={`font-bold leading-snug ${l.unlocked ? 'text-gray-900' : 'text-gray-400'}`}>
+                            {l.title}
+                          </h3>
+                          <StatusChip lesson={l} label={t} />
+                        </div>
+                        {l.summary && <p className="text-xs text-gray-500 mt-1 line-clamp-2">{l.summary}</p>}
+                        <p className="text-[11px] text-gray-400 mt-1.5">
+                          {t('learn.sections').replace('{n}', String(l.blockCount))} ·{' '}
+                          {t('learn.questions').replace('{n}', String(l.quizCount))}
+                          {l.unlocked ? (
+                            <>
+                              {l.progress.bestPercent !== null && (
+                                <span className="ml-2 font-bold text-emerald-600">
+                                  {t('learn.best')}: {Math.round(l.progress.bestPercent)}%
+                                </span>
+                              )}
+                            </>
+                          ) : l.maxTrials > 0 && !l.passed && l.attemptsUsed >= l.maxTrials ? (
+                            <span className="ml-2 text-red-600 font-semibold">{t('learn.attemptsLocked')}</span>
+                          ) : (
+                            <span className="ml-2 text-amber-600 font-semibold">{t('learn.sequentialLocked')}</span>
+                          )}
+                        </p>
+                        {l.unlocked && (
+                          <div className="mt-2 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${l.progress.percent === 100 ? 'bg-emerald-500' : 'bg-brand-500'}`}
+                              style={{ width: `${l.progress.percent}%` }}
+                            />
+                          </div>
                         )}
-                      </p>
-                      <div className="mt-2 h-1.5 rounded-full bg-gray-100 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${l.progress.percent === 100 ? 'bg-emerald-500' : 'bg-brand-500'}`}
-                          style={{ width: `${l.progress.percent}%` }}
-                        />
                       </div>
+                    </>
+                  );
+                  const lockedHint = l.unlocked
+                    ? !l.passed &&
+                      l.maxTrials > 0 && (
+                        <p className="text-[11px] text-amber-700 mt-1 font-semibold">
+                          {t('learn.attemptsLeft').replace('{n}', String(Math.max(0, l.maxTrials - l.attemptsUsed)))}
+                        </p>
+                      )
+                    : null;
+                  return l.unlocked ? (
+                    <Link
+                      key={l.id}
+                      to={`/learn/${l.slug}`}
+                      className="card p-4 flex gap-4 hover:shadow-md transition-shadow group"
+                    >
+                      {row}
+                      {lockedHint}
+                    </Link>
+                  ) : (
+                    <div key={l.id} className="card p-4 flex gap-4 opacity-80 bg-gray-50">
+                      {row}
                     </div>
-                  </Link>
-                ))}
+                  );
+                })}
               </div>
             )}
 

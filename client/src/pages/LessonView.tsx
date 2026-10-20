@@ -4,6 +4,8 @@ import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import LanguageSwitcher from '../components/LanguageSwitcher';
 import Spinner from '../components/Spinner';
+import PresenterView from '../components/PresenterView';
+import { RichText, Heading } from '../lib/richText';
 import type { ExamQuestionPayload, LessonDetail, LocalizedText } from '../api/types';
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
@@ -146,10 +148,9 @@ export default function LessonView() {
                   {lesson.blocks.map((b, i) => (
                     <section key={b.id} className="card p-5">
                       {b.heading && (
-                        <h2 className="text-lg font-bold text-gray-900 mb-2 flex items-start gap-2">
+                        <Heading text={b.heading} className="text-gray-900 mb-2 flex items-start gap-2">
                           <span className="text-brand-500 text-sm font-black mt-1">{i + 1}</span>
-                          <span>{b.heading}</span>
-                        </h2>
+                        </Heading>
                       )}
                       {(b.images ?? []).length > 0 && (
                         <div
@@ -174,14 +175,16 @@ export default function LessonView() {
                         </div>
                       )}
                       {b.body && (
-                        <div className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">{b.body}</div>
+                        <RichText text={b.body} className="text-sm text-gray-700 leading-relaxed whitespace-pre-line" />
                       )}
                       <div className="mt-3">
                         <Video url={b.videoUrl} path={b.videoPath} />
                       </div>
-                      {!b.heading && !b.body && !(b.images ?? []).length && !b.videoUrl && !b.videoPath && (
-                        <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{i + 1})</p>
-                      )}
+                      <PresenterView presentationPath={b.presentationPath} presentationPdfPath={b.presentationPdfPath} />
+                      {!b.heading && !b.body && !(b.images ?? []).length && !b.videoUrl && !b.videoPath &&
+                        !b.presentationPath && (
+                          <p className="text-xs text-gray-400">{t('lesson.emptyBlock')} (#{i + 1})</p>
+                        )}
                     </section>
                   ))}
                 </div>

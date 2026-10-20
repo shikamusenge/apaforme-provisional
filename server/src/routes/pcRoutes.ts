@@ -7,10 +7,22 @@ import { AppError } from '../lib/errors.js';
 import { parsePcToken } from '../lib/pcAuth.js';
 import { validateBody } from '../middleware/validate.js';
 import { answerLetterOf, sampleQuestions, shuffle } from '../utils/helpers.js';
+import { finishIfExpired, gradeSession } from '../lib/examGrading.js';
+
+export { finishIfExpired, gradeSession };
 
 const router = Router();
 
-const pcLoginSchema = z.object({ code: z.string().min(1).max(64) });
+const pcLoginSchema = z.object({
+  code: z.string().min(1).max(64),
+  // Physical address of the machine. Optional only for legacy stations that
+  // were registered before MAC addresses were introduced — those keep working
+  // until the admin fills the MAC in.
+  macAddress: z
+    .string()
+    .regex(/^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/, 'Invalid MAC address')
+    .optional(),
+});
 
 /**
  * List the exams the candidate can start right now. An exam assigned by the
@@ -31,7 +43,7 @@ router.get('/exams', async (req, res, next) => {
 
     if (pc.candidate?.assignedExamId) {
       const [assigned] = await prisma.exam.findMany({
-        where: { id: pc.candidate.assignedExamId, status: 'ACTIVE' },
+        where: { id: pc.candidate.assignedExamId, status: 'ACTIVE', lessonId: null },
         select,
         take: 1,
       });
@@ -43,7 +55,7 @@ router.get('/exams', async (req, res, next) => {
     // an exam that belongs to it.
     if (pc.candidate?.courseId) {
       const courseExams = await prisma.exam.findMany({
-        where: { courseId: pc.candidate.courseId, status: 'ACTIVE' },
+        where: { courseId: pc.candidate.courseId, status: 'ACTIVE', lessonId: null },
         select,
         orderBy,
       });
@@ -51,7 +63,7 @@ router.get('/exams', async (req, res, next) => {
       return;
     }
 
-    const exams = await prisma.exam.findMany({ where: { status: 'ACTIVE' }, select, orderBy });
+    const exams = await prisma.exam.findMany({ where: { status: 'ACTIVE', lessonId: null }, select, orderBy });
     res.json({ success: true, data: exams, locked: false });
   } catch (err) {
     next(err);
@@ -87,6 +99,14 @@ router.post('/login', validateBody((v) => pcLoginSchema.parse(v)), async (req, r
     });
 
     if (!pc) throw new AppError(404, 'This PC is not registered. Contact the admin.');
+
+    // Verification: a registered MAC must match the machine identifying itself.
+    if (pc.macAddress) {
+      const supplied = req.body.macAddress ? req.body.macAddress.replace(/[^0-9A-Fa-f]/g, '').toUpperCase() : null;
+      if (!supplied || supplied !== pc.macAddress.replace(/[^0-9A-Fa-f]/g, '').toUpperCase()) {
+        throw new AppError(401, 'MAC address does not match this station. Contact the admin.');
+      }
+    }
 
     const token = jwt.sign({ pcCode: pc.code, role: 'pc' }, config.jwtSecret, { expiresIn: '24h' });
 
@@ -523,97 +543,6 @@ interface QuestionContentMap {
   optionB: string;
   optionC: string;
   optionD: string;
-}
-
-type GradedResult = Awaited<ReturnType<typeof gradeSession>>;
-
-// Authoritative exam deadline: grade + finish a STARTED session once its timer
-// (startedAt + exam.timerMinutes) has elapsed. Returns the graded result, or
-// null while the session is still within its window. This protects against a
-// station going offline or a stale client timer.
-async function finishIfExpired(sessionId: string): Promise<GradedResult | null> {
-  const session = await prisma.examSession.findUnique({
-    where: { id: sessionId },
-    include: { exam: true },
-  });
-  if (!session || session.status !== 'STARTED' || !session.startedAt) return null;
-  const minutes = session.durationMinutes ?? session.exam.timerMinutes;
-  const deadline = new Date(session.startedAt.getTime() + minutes * 60 * 1000);
-  if (Date.now() < deadline.getTime()) return null;
-
-  const result = await gradeSession(session.id);
-  await prisma.examSession.update({
-    where: { id: session.id },
-    data: { status: 'FINISHED', endedAt: new Date(), timeRemaining: 0 },
-  });
-  if (session.pcId) {
-    await prisma.pc.update({ where: { id: session.pcId }, data: { status: 'FREE' } });
-  }
-  return result;
-}
-
-export async function gradeSession(sessionId: string) {
-  const session = await prisma.examSession.findUnique({
-    where: { id: sessionId },
-    include: {
-      exam: true,
-      answers: true,
-    },
-  });
-  if (!session) throw new AppError(404, 'Session not found');
-
-  const questionIds = session.answers.map((a) => a.questionId);
-  const questions = await prisma.question.findMany({
-    where: { id: { in: questionIds } },
-    select: { id: true, correctLetter: true },
-  });
-  const correctMap = new Map(questions.map((q) => [q.id, q.correctLetter]));
-
-  let correctCount = 0;
-  let wrongCount = 0;
-  let unansweredCount = 0;
-
-  for (const a of session.answers) {
-    const correct = correctMap.get(a.questionId);
-    if (!a.selectedLetter) unansweredCount++;
-    else if (a.selectedLetter === correct) correctCount++;
-    else wrongCount++;
-  }
-
-  const total = session.answers.length;
-  const scorePercent = total === 0 ? 0 : (correctCount / total) * 100;
-  const passed = scorePercent >= session.exam.passPercent;
-
-  const result = await prisma.examResult.upsert({
-    where: { sessionId },
-    update: {
-      totalQuestions: total,
-      correctCount,
-      wrongCount,
-      unansweredCount,
-      scorePercent: Math.round(scorePercent * 100) / 100,
-      passed,
-    },
-    create: {
-      sessionId,
-      totalQuestions: total,
-      correctCount,
-      wrongCount,
-      unansweredCount,
-      scorePercent: Math.round(scorePercent * 100) / 100,
-      passed,
-    },
-  });
-
-  // persist per-answer correctness now that we have the key
-  for (const a of session.answers) {
-    await prisma.examAnswer.update({
-      where: { id: a.id },
-      data: { isCorrect: a.selectedLetter ? a.selectedLetter === correctMap.get(a.questionId) : null },
-    });
-  }
-
-  return result;
 }
 
 export default router;

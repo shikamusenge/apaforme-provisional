@@ -32,6 +32,7 @@ model Pc {
   id           String    @id @default(cuid())
   code         String    @unique // e.g. PC-01
   name         String? // friendly label
+  macAddress   String?   @unique // physical address used to verify the machine at login
   status       String    @default("FREE") // FREE | BUSY
   candidateId  String?   @unique
   candidate    Candidate? @relation(fields: [candidateId], references: [id], onDelete: SetNull)
@@ -77,6 +78,7 @@ model Candidate {
   quizAnswers    LessonQuizAnswer[]
   payments       Payment[]
   courseAccess   CourseAccess[]
+  certificates   Certificate[]
 }
 
 // A question from the PDF bank. Correct answer stored as letter,
@@ -127,6 +129,8 @@ model Lesson {
   blocks    LessonBlock[]
   quizItems LessonQuizItem[]
   courses   CourseLesson[]
+  // The graded, timed exam a student must pass before the next lesson opens.
+  exam      Exam?   @relation("LessonExam")
 
   progress  LessonProgress[]
   quizAnswers LessonQuizAnswer[]
@@ -151,6 +155,8 @@ model LessonBlock {
   order     Int      @default(0)
   imagePath String? // illustration (language-independent)
   videoPath String? // uploaded video file
+  presentationPath String? // uploaded PowerPoint file (.ppt/.pptx)
+  presentationPdfPath String? // PDF render of the presentation, embedded in the player
   createdAt DateTime @default(now())
 
   contents LessonBlockContent[]
@@ -233,6 +239,10 @@ model Course {
   order    Int    @default(0)
   // Price of online access in the student portal (RWF). null/0 = free.
   priceRwf Int?
+  // Sequential unlocking: a lesson opens only after the previous one is passed.
+  sequentialUnlock Boolean @default(true)
+  lessonPassPercent Float  @default(80) // pass mark of a lesson exercise
+  lessonMaxTrials   Int    @default(3) // attempts allowed per lesson
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -242,6 +252,7 @@ model Course {
   candidates   Candidate[]
   courseAccess CourseAccess[]
   payments     Payment[]
+  certificates Certificate[]
 }
 
 model CourseTitle {
@@ -281,9 +292,15 @@ model Exam {
   status           String        @default("DRAFT") // DRAFT | ACTIVE | CLOSED
   course           Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
   courseId         String?
+  // When set, this exam is the graded exam of one lesson (one exam per lesson).
+  // Lesson exams are not standalone/sellable: they are reached through the lesson.
+  lesson           Lesson?       @relation("LessonExam", fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId         String?       @unique
   // Price of ONE exam attempt (trial) sold in the student portal (RWF).
   // null/0 = not for sale.
   priceRwf         Int?
+  // Final exam of its course: passing it awards a certificate.
+  isFinal          Boolean       @default(false)
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -327,6 +344,7 @@ model ExamSession {
 
   answers ExamAnswer[]
   result  ExamResult?
+  certificate Certificate?
 
   @@index([examId, candidateId])
 }
@@ -355,6 +373,24 @@ model ExamResult {
   scorePercent    Float
   passed          Boolean
   awardedAt       DateTime    @default(now())
+}
+
+// A certificate earned by passing the final exam of a course. One certificate
+// per candidate per course; the session the pass was achieved on is kept.
+model Certificate {
+  id           String       @id @default(cuid())
+  candidate    Candidate    @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  candidateId  String
+  course       Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  courseId     String
+  session      ExamSession  @relation(fields: [sessionId], references: [id])
+  sessionId    String       @unique
+  scorePercent Float
+  serial       String       @unique
+  awardedAt    DateTime     @default(now())
+
+  @@unique([candidateId, courseId])
+  @@index([candidateId])
 }
 
 // ---------- E-learning progress ----------
