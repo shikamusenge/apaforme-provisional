@@ -10,7 +10,7 @@ import { AppError } from '../lib/errors.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { buildQuestionPayloads } from '../lib/questionPayload.js';
-import { ensureBlockSlides } from '../lib/lessonSlides.js';
+import { ensureBlockSlides, ensureDeckSlides, type DeckDto } from '../lib/lessonSlides.js';
 
 const LANGS = ['KI', 'EN', 'FR'] as const;
 type Lang = (typeof LANGS)[number];
@@ -67,6 +67,19 @@ function pickLang<R extends { lang: string }, K extends keyof R>(rows: R[], lang
     if (value !== undefined && value !== null && String(value).trim() !== '') return value;
   }
   return undefined;
+}
+
+/** The whole-lesson deck for the requested language, with the usual language fallback. */
+export function pickDeck(
+  decks: { lang: string; path: string; pdfPath: string | null }[],
+  lang: Lang,
+): DeckDto | null {
+  const byLang = new Map(decks.map((d) => [String(d.lang).toUpperCase() as Lang, d]));
+  for (const l of [lang, ...LANGS]) {
+    const d = byLang.get(l);
+    if (d) return { lang: d.lang, path: d.path, pdfPath: d.pdfPath };
+  }
+  return null;
 }
 
 function slugify(input: string): string {
@@ -168,6 +181,7 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
       where: { slug: req.params.slug },
       include: {
         titles: true,
+        decks: { select: { lang: true, path: true, pdfPath: true } },
         blocks: {
           orderBy: { order: 'asc' },
           include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
@@ -189,6 +203,8 @@ lessonsRouter.get('/:slug', async (req, res, next) => {
         coverPath: lesson.coverPath,
         title: pickLang(lesson.titles, lang, 'title') ?? lesson.slug,
         summary: pickLang(lesson.titles, lang, 'summary') ?? '',
+        // the whole-lesson deck for this language (fallback KI -> EN -> FR)
+        deck: pickDeck(lesson.decks, lang),
         blocks: lesson.blocks.map((b) => ({
           id: b.id,
           order: b.order,
@@ -216,6 +232,16 @@ lessonsRouter.get('/:slug/blocks/:blockId/slides', async (req, res, next) => {
   try {
     const lesson = await publicLessonBySlug(req.params.slug);
     res.json({ success: true, data: await ensureBlockSlides(lesson.id, req.params.blockId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Same, for the whole-lesson deck of one language (?lang=KI|EN|FR).
+lessonsRouter.get('/:slug/deck/slides', async (req, res, next) => {
+  try {
+    const lesson = await publicLessonBySlug(req.params.slug);
+    res.json({ success: true, data: await ensureDeckSlides(lesson.id, parseLang(req.query.lang)) });
   } catch (err) {
     next(err);
   }
@@ -327,6 +353,7 @@ adminLessonsRouter.get('/:id', async (req, res, next) => {
       where: { id: req.params.id },
       include: {
         titles: true,
+        decks: { select: { lang: true, path: true, pdfPath: true } },
         blocks: {
           orderBy: { order: 'asc' },
           include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
@@ -719,15 +746,79 @@ adminLessonsRouter.delete('/:id/blocks/:blockId/presentation', async (req, res, 
   }
 });
 
+// The whole-lesson deck, uploaded per language. Replaces any previous deck of
+// that language; converting to PDF here gives an inline preview in the reader.
+adminLessonsRouter.post('/:id/deck', uploadAsset.single('file'), async (req, res, next) => {
+  try {
+    if (!req.file) throw new AppError(400, 'No file uploaded');
+    const lesson = await prisma.lesson.findUnique({ where: { id: req.params.id }, select: { id: true } });
+    if (!lesson) {
+      removeManagedAsset(`${ASSET_PREFIX}${req.file.filename}`);
+      throw new AppError(404, 'Lesson not found');
+    }
+
+    const lang = parseLang(req.body.lang);
+    const pptUrl = `${ASSET_PREFIX}${req.file.filename}`;
+    const previous = await prisma.lessonDeck.findUnique({
+      where: { lessonId_lang: { lessonId: req.params.id, lang } },
+    });
+    if (previous) {
+      removeManagedAsset(previous.path);
+      removeManagedAsset(previous.pdfPath);
+    }
+
+    const abs = path.join(process.cwd(), pptUrl.replace(/^\//, ''));
+    try {
+      const { convertPresentationToPdf } = await import('../lib/slides.js');
+      const pdfAbs = await convertPresentationToPdf(abs);
+      const pdfUrl = pdfAbs ? `${ASSET_PREFIX}${path.basename(pdfAbs)}` : null;
+      const deck = await prisma.lessonDeck.upsert({
+        where: { lessonId_lang: { lessonId: req.params.id, lang } },
+        create: { lessonId: req.params.id, lang, path: pptUrl, pdfPath: pdfUrl },
+        update: { path: pptUrl, pdfPath: pdfUrl },
+      });
+      res.status(201).json({ success: true, data: deck });
+    } catch (err) {
+      removeManagedAsset(pptUrl);
+      throw err;
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminLessonsRouter.delete('/:id/deck/:lang', async (req, res, next) => {
+  try {
+    const lang = parseLang(req.params.lang);
+    const deck = await prisma.lessonDeck.findUnique({
+      where: { lessonId_lang: { lessonId: req.params.id, lang } },
+    });
+    if (!deck) {
+      res.json({ success: true });
+      return;
+    }
+    removeManagedAsset(deck.path);
+    removeManagedAsset(deck.pdfPath);
+    await prisma.lessonDeck.delete({ where: { id: deck.id } });
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 adminLessonsRouter.delete('/:id', async (req, res, next) => {
   try {
     const lesson = await prisma.lesson.findUnique({
       where: { id: req.params.id },
-      include: { blocks: { include: { images: true } } },
+      include: { blocks: { include: { images: true } }, decks: true },
     });
     if (!lesson) throw new AppError(404, 'Lesson not found');
-    await prisma.lesson.delete({ where: { id: req.params.id } }); // cascade: titles, blocks, contents, images, quiz
+    await prisma.lesson.delete({ where: { id: req.params.id } }); // cascade: titles, blocks, contents, images, quiz, decks
     removeManagedAsset(lesson.coverPath);
+    for (const d of lesson.decks) {
+      removeManagedAsset(d.path);
+      removeManagedAsset(d.pdfPath);
+    }
     for (const b of lesson.blocks) {
       removeManagedAsset(b.imagePath);
       removeManagedAsset(b.videoPath);

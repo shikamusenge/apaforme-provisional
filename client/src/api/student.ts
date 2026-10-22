@@ -118,6 +118,14 @@ export const studentApi = {
       `/student/course/lesson/${encodeURIComponent(slug)}/blocks/${blockId}/slides`,
     ),
 
+  /** Whole-lesson deck of one language, converted on demand. */
+  lessonDeckSlides: async (slug: string, lang: string) => {
+    const res = await request<{ success: boolean; data: { lang: string; path: string; pdfPath: string | null } }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/deck/slides?lang=${encodeURIComponent(lang)}`,
+    );
+    return { presentationPath: res.data.path, presentationPdfPath: res.data.pdfPath };
+  },
+
   /** The lesson's graded exam: start/resume, answer one pick, submit for a pass mark. */
   lessonExamStart: (slug: string) =>
     request<{ success: boolean } & LessonExamAttempt>(

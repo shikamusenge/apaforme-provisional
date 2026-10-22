@@ -236,7 +236,16 @@ export interface LessonBlockPayload {
   videoUrl: string | null;
 }
 
+/** The whole-lesson PowerPoint deck, picked for the requested language (fallback KI→EN→FR). */
+export interface LessonDeckPayload {
+  lang: string;
+  path: string;
+  pdfPath: string | null;
+}
+
 export interface LessonDetail extends LessonSummary {
+  /** Whole-lesson deck for this language; when present it replaces the block content. */
+  deck?: LessonDeckPayload | null;
   blocks: LessonBlockPayload[];
   /** Practice questions picked from the bank; correctLetter enables instant feedback. */
   quiz: ExamQuestionPayload[];
@@ -378,12 +387,21 @@ export interface LearnLessonDetail {
   coverPath?: string | null;
   title: string;
   summary: string;
+  /** Whole-lesson deck for this language; when present the Slides tab opens first. */
+  deck?: LessonDeckPayload | null;
   blocks: LessonBlockPayload[];
   quiz: ExamQuestionPayload[];
   progress: LearnProgress;
   gate: LessonGate;
   /** Standing on the lesson's graded exam (null when the lesson has none). */
   exam: LessonExamState | null;
+}
+
+/** One per-language deck as the admin editor sees it. */
+export interface LessonDeckRow {
+  lang: 'KI' | 'EN' | 'FR';
+  path: string;
+  pdfPath: string | null;
 }
 
 export interface LessonTitleRow {

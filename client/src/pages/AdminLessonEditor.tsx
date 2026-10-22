@@ -57,6 +57,8 @@ export default function AdminLessonEditor() {
 
   const [form, setForm] = useState<LessonForm | null>(null);
   const [blocks, setBlocks] = useState<LessonBlockRow[]>([]);
+  const [decks, setDecks] = useState<Partial<Record<Lang, { path: string; pdfPath: string | null }>>>({});
+  const [deckBusy, setDeckBusy] = useState<Lang | null>(null);
   const [quiz, setQuiz] = useState<QuizRow[]>([]);
   const [exam, setExam] = useState<ExamForm | null>(null);
   const [examQuestions, setExamQuestions] = useState<QuizRow[]>([]);
@@ -96,6 +98,7 @@ export default function AdminLessonEditor() {
         order: number;
         status: 'DRAFT' | 'PUBLISHED';
         titles: { lang: string; title: string; summary: string | null }[];
+        decks?: { lang: string; path: string; pdfPath: string | null }[];
         blocks: {
           id: string;
           order: number;
@@ -174,6 +177,12 @@ export default function AdminLessonEditor() {
 
       const quizIds = lesson.quizItems ?? [];
       const exam = lesson.exam ?? null;
+      const deckMap: Partial<Record<Lang, { path: string; pdfPath: string | null }>> = {};
+      for (const d of lesson.decks ?? []) {
+        const i = LANGS.indexOf(d.lang as Lang);
+        if (i >= 0) deckMap[d.lang as Lang] = { path: d.path, pdfPath: d.pdfPath };
+      }
+      setDecks(deckMap);
       const examIds = exam ? exam.questions.map((q) => q.questionId) : [];
       const needBank = quizIds.length > 0 || examIds.length > 0;
       const all = needBank
@@ -303,6 +312,37 @@ export default function AdminLessonEditor() {
       patchBlock(i, { presentationPath: null, presentationPdfPath: null });
     } catch (e) {
       setError((e as Error).message);
+    }
+  };
+
+  // ---- whole-lesson decks: one PowerPoint per language (KI/EN/FR) ----
+  const uploadDeck = async (lang: Lang, file: File) => {
+    if (!form?.id) return;
+    setDeckBusy(lang);
+    try {
+      const up = await api.uploadLessonDeck(token, form.id, lang, file);
+      setDecks((d) => ({ ...d, [lang]: { path: up.path, pdfPath: up.pdfPath } }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDeckBusy(null);
+    }
+  };
+
+  const removeDeck = async (lang: Lang) => {
+    if (!form?.id) return;
+    setDeckBusy(lang);
+    try {
+      await api.deleteLessonDeck(token, form.id, lang);
+      setDecks((d) => {
+        const next = { ...d };
+        delete next[lang];
+        return next;
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDeckBusy(null);
     }
   };
 
@@ -660,6 +700,60 @@ export default function AdminLessonEditor() {
               </div>
             ))}
           </div>
+        </div>
+      </section>
+
+      {/* ---------------- Whole-lesson slides (one deck per language) ---------------- */}
+      <section className="card p-5 mb-5">
+        <h2 className="text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">{t('admin.lesson.deck')}</h2>
+        <p className="text-xs text-gray-400 mb-4">{t('admin.lesson.deckHint')}</p>
+        <div className="space-y-3">
+          {LANGS.map((lang) => {
+            const deck = decks[lang];
+            return (
+              <div key={lang} className="grid grid-cols-12 items-center gap-3">
+                <div className="col-span-2">
+                  <span className="text-xs font-bold text-gray-500">{lang}</span>
+                </div>
+                <div className="col-span-6">
+                  <div className="h-10 rounded border bg-slate-50 flex items-center px-2 text-[11px] overflow-hidden">
+                    <span className="truncate text-gray-500">
+                      {deck ? deck.path.split('/').pop() : t('admin.lesson.deckNone')}
+                    </span>
+                  </div>
+                </div>
+                <div className="col-span-4 flex items-center gap-2">
+                  <label className="btn-secondary text-xs cursor-pointer inline-block text-center">
+                    {t('admin.lesson.uploadPresentation')}
+                    <input
+                      type="file"
+                      accept=".ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                      className="hidden"
+                      disabled={deckBusy === lang}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void uploadDeck(lang, f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {deck && (
+                    <button
+                      type="button"
+                      className="btn-ghost !px-2 !py-1 text-xs !text-red-600"
+                      disabled={deckBusy === lang}
+                      onClick={() => void removeDeck(lang)}
+                    >
+                      {t('admin.q.imageRemove')}
+                    </button>
+                  )}
+                  {deckBusy === lang && (
+                    <span className="h-4 w-4 shrink-0 rounded-full border-2 border-brand-200 border-t-brand-600 animate-spin" />
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
 

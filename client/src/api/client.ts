@@ -282,6 +282,27 @@ export const api = {
   deleteLessonPresentation: (token: string, lessonId: string, blockId: string) =>
     request<{ success: boolean }>(`/admin/lessons/${lessonId}/blocks/${blockId}/presentation`, { method: 'DELETE' }, token),
 
+  /** Upload the whole-lesson deck for one language; the server renders a PDF next to it. */
+  uploadLessonDeck: async (token: string, lessonId: string, lang: string, file: File) => {
+    const fd = new FormData();
+    fd.append('lang', lang);
+    fd.append('file', file);
+    const res = await fetch(`${BASE}/admin/lessons/${lessonId}/deck`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: fd,
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      success?: boolean;
+      message?: string;
+      data?: { lang: string; path: string; pdfPath: string | null };
+    };
+    if (!res.ok || body.success === false) throw new Error(body.message ?? `Upload failed (${res.status})`);
+    return body.data!;
+  },
+  deleteLessonDeck: (token: string, lessonId: string, lang: string) =>
+    request<{ success: boolean }>(`/admin/lessons/${lessonId}/deck/${lang}`, { method: 'DELETE' }, token),
+
   /** Create or update this lesson's graded exam (one exam per lesson). */
   saveLessonExam: (token: string, lessonId: string, data: unknown) =>
     request<{ success: boolean; data: unknown }>(`/admin/lessons/${lessonId}/exam`, {
@@ -353,6 +374,21 @@ export const api = {
     request<{ success: boolean; data: { presentationPath: string; presentationPdfPath: string | null } }>(
       `/lessons/${encodeURIComponent(slug)}/blocks/${blockId}/slides`,
     ),
+  /** Whole-lesson deck of one language, converted on demand. */
+  pcLessonDeckSlides: async (token: string, slug: string, lang: string) => {
+    const res = await request<{ success: boolean; data: { lang: string; path: string; pdfPath: string | null } }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/deck/slides?lang=${encodeURIComponent(lang)}`,
+      {},
+      token,
+    );
+    return { presentationPath: res.data.path, presentationPdfPath: res.data.pdfPath };
+  },
+  lessonDeckSlides: async (slug: string, lang: string) => {
+    const res = await request<{ success: boolean; data: { lang: string; path: string; pdfPath: string | null } }>(
+      `/lessons/${encodeURIComponent(slug)}/deck/slides?lang=${encodeURIComponent(lang)}`,
+    );
+    return { presentationPath: res.data.path, presentationPdfPath: res.data.pdfPath };
+  },
   /** The lesson's graded exam: start/resume, answer one pick, submit for a pass mark. */
   pcLessonExamStart: (token: string, slug: string) =>
     request<{ success: boolean } & LessonExamAttempt>(

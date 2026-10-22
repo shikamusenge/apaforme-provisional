@@ -113,6 +113,7 @@ export default function LearnLesson() {
       examSubmit={async (sessionId) => (await api.pcLessonExamSubmit(token(), slug!, sessionId)).result}
       onExamFinished={() => load(true)}
       slides={async (lessonSlug, blockId) => (await api.pcLessonSlides(token(), lessonSlug, blockId)).data}
+      deckSlides={async () => api.pcLessonDeckSlides(token(), slug!, lang)}
     />
   );
 }

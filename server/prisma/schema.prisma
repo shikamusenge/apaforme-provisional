@@ -129,6 +129,9 @@ model Lesson {
   blocks    LessonBlock[]
   quizItems LessonQuizItem[]
   courses   CourseLesson[]
+  // The whole-lesson PowerPoint deck, one per language: when present it is the
+  // lesson's presentation (exercises/exam are unaffected).
+  decks     LessonDeck[]
   // The graded, timed exam a student must pass before the next lesson opens.
   exam      Exam?   @relation("LessonExam")
 
@@ -143,6 +146,21 @@ model LessonTitle {
   lang     String // KI | EN | FR
   title    String
   summary  String?
+
+  @@unique([lessonId, lang])
+}
+
+// A full-lesson PowerPoint deck, uploaded per language. When a lesson has one,
+// the reader presents the deck instead of the block-by-block content.
+model LessonDeck {
+  id       String @id @default(cuid())
+  lesson   Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  lessonId String
+  lang     String // KI | EN | FR
+  path     String // /uploads/lessons/l-p-….pptx
+  pdfPath  String? // PDF render for inline preview
+
+  createdAt DateTime @default(now())
 
   @@unique([lessonId, lang])
 }

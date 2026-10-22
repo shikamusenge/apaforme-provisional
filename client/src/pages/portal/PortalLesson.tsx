@@ -111,6 +111,7 @@ export default function PortalLesson() {
       examSubmit={async (sessionId) => (await studentApi.lessonExamSubmit(slug!, sessionId)).result}
       onExamFinished={() => load(true)}
       slides={async (lessonSlug, blockId) => (await studentApi.lessonSlides(lessonSlug, blockId)).data}
+      deckSlides={async () => studentApi.lessonDeckSlides(slug!, lang)}
     />
   );
 }

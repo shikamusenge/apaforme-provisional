@@ -17,7 +17,7 @@ import type {
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
 type Letter = (typeof LETTERS)[number];
-type Tab = 'content' | 'exercise' | 'exam' | 'progress';
+type Tab = 'slides' | 'content' | 'exercise' | 'exam' | 'progress';
 
 export interface LessonPresenterProps {
   /** The course the lesson belongs to; supplies the back link and neighbours. */
@@ -42,6 +42,8 @@ export interface LessonPresenterProps {
   onExamContinue?: () => void;
   /** Turn a block's .ppt into an inline PDF preview (converted on demand). */
   slides?: (lessonSlug: string, blockId: string) => Promise<{ presentationPath: string; presentationPdfPath: string | null } | null>;
+  /** Convert the whole-lesson deck (current language) on demand for the Slides tab. */
+  deckSlides?: () => Promise<{ presentationPath: string; presentationPdfPath: string | null } | null>;
 }
 
 /**
@@ -66,11 +68,15 @@ export default function LessonPresenter({
   onExamFinished,
   onExamContinue,
   slides,
+  deckSlides,
 }: LessonPresenterProps) {
   const { t, lang } = useI18n();
   const navigate = useNavigate();
 
-  const [tab, setTab] = useState<Tab>('content');
+  /** The whole-lesson deck, when the lesson has one for this language (or a fallback). */
+  const deck = lesson.deck ?? null;
+  /** The deck is the lesson's content — open the Slides tab first when it exists. */
+  const [tab, setTab] = useState<Tab>(deck ? 'slides' : 'content');
   /** which block is on screen — the content tab presents one block at a time */
   const [step, setStep] = useState(0);
   /** the current slide surface, so it can be presented full screen */
@@ -97,7 +103,7 @@ export default function LessonPresenter({
     setPicked(p);
     setLocked(lock);
     setLiveProgress(progress);
-    setTab('content');
+    setTab((lesson.deck ?? null) ? 'slides' : 'content');
     setStep(0);
     setError('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -309,6 +315,16 @@ export default function LessonPresenter({
 
           {/* Tabs */}
           <div className="flex gap-2 mb-4">
+            {deck && (
+              <button
+                onClick={() => setTab('slides')}
+                className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                  tab === 'slides' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+                }`}
+              >
+                {t('learn.tab.slides')}
+              </button>
+            )}
             <button
               onClick={() => setTab('content')}
               className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
@@ -347,6 +363,52 @@ export default function LessonPresenter({
               {t('learn.tab.progress')}
             </button>
           </div>
+
+          {/* ---------------- Slides: the whole-lesson deck (when present) ---------------- */}
+          {tab === 'slides' && deck && (
+            <div>
+              <section ref={slideRef} className="card p-5">
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <div className="text-xs font-bold text-gray-500 uppercase tracking-wide">
+                    {t('learn.tab.slides')}
+                    {deck.lang !== lang && (
+                      <span className="ml-2 normal-case font-semibold text-amber-600 bg-amber-50 rounded-full px-2 py-0.5">
+                        {deck.lang}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void presentSlide()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:border-brand-300 hover:text-brand-700 transition-colors"
+                  >
+                    ⛶ {t('learn.present')}
+                  </button>
+                </div>
+                <PresenterView
+                  presentationPath={deck.path}
+                  presentationPdfPath={deck.pdfPath}
+                  resolve={deck.pdfPath ? undefined : deckSlides}
+                />
+              </section>
+              {liveProgress.contentRead ? (
+                <div className="card p-4 mt-3 flex items-center justify-between gap-3">
+                  <span className="text-sm font-semibold text-emerald-700">✓ {t('learn.markedRead')}</span>
+                </div>
+              ) : (
+                <div className="card p-4 mt-3 flex items-center justify-between gap-3">
+                  <span className="text-xs text-gray-500">{t('learn.progressHint')}</span>
+                  <button
+                    className="btn-secondary text-sm shrink-0"
+                    disabled={marking}
+                    onClick={() => void doMarkRead()}
+                  >
+                    {t('learn.markRead')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* ---------------- Content: one block per slide ---------------- */}
           {tab === 'content' && (

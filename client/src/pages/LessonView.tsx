@@ -48,7 +48,7 @@ export default function LessonView() {
   const [lesson, setLesson] = useState<LessonDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState<'content' | 'quiz'>('content');
+  const [tab, setTab] = useState<'slides' | 'content' | 'quiz'>('content');
 
   // practice-quiz state (instant feedback, nothing is stored server-side)
   const [quizIndex, setQuizIndex] = useState(0);
@@ -64,7 +64,10 @@ export default function LessonView() {
     api
       .lesson(slug!, lang)
       .then((res) => {
-        setLesson(res.data as LessonDetail);
+        const data = res.data as LessonDetail;
+        setLesson(data);
+        // a whole-lesson deck IS the lesson's content — open on it when present
+        setTab(data.deck ? 'slides' : 'content');
         setPicked({});
         setCheckedIds({});
         setQuizIndex(0);
@@ -124,6 +127,14 @@ export default function LessonView() {
             {lesson.summary && <p className="text-sm text-gray-600 mt-1.5">{lesson.summary}</p>}
 
             <div className="flex gap-2 mt-5 mb-4">
+              {lesson.deck && (
+                <button
+                  onClick={() => setTab('slides')}
+                  className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${tab === 'slides' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'}`}
+                >
+                  {t('learn.tab.slides')}
+                </button>
+              )}
               <button
                 onClick={() => setTab('content')}
                 className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${tab === 'content' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'}`}
@@ -139,6 +150,23 @@ export default function LessonView() {
                 </button>
               )}
             </div>
+
+            {tab === 'slides' && lesson.deck && (
+              <section className="card p-5">
+                <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">
+                  {t('learn.tab.slides')}
+                </div>
+                <PresenterView
+                  presentationPath={lesson.deck.path}
+                  presentationPdfPath={lesson.deck.pdfPath}
+                  resolve={
+                    lesson.deck.pdfPath
+                      ? undefined
+                      : async () => (await api.lessonDeckSlides(slug!, lang))
+                  }
+                />
+              </section>
+            )}
 
             {tab === 'content' &&
               (lesson.blocks.length === 0 ? (

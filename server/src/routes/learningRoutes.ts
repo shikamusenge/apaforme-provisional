@@ -5,8 +5,8 @@ import { AppError } from '../lib/errors.js';
 import { parsePcToken } from '../lib/pcAuth.js';
 import { validateBody } from '../middleware/validate.js';
 import { buildQuestionPayloads } from '../lib/questionPayload.js';
-import { blockImagesDto } from './lessonRoutes.js';
-import { ensureBlockSlides, kickBlockSlides } from '../lib/lessonSlides.js';
+import { blockImagesDto, pickDeck } from './lessonRoutes.js';
+import { ensureBlockSlides, ensureDeckSlides, kickBlockSlides, kickDeckSlides } from '../lib/lessonSlides.js';
 import { lessonGate } from '../lib/lessonGate.js';
 import {
   lessonExamStates,
@@ -278,6 +278,7 @@ learningRouter.get('/course/lesson/:slug', async (req, res, next) => {
       where: { id: lessonRef.id },
       include: {
         titles: true,
+        decks: { select: { lang: true, path: true, pdfPath: true } },
         blocks: {
           orderBy: { order: 'asc' },
           include: { contents: true, images: { orderBy: { order: 'asc' }, include: { captions: true } } },
@@ -299,6 +300,8 @@ learningRouter.get('/course/lesson/:slug', async (req, res, next) => {
     for (const b of lesson.blocks) {
       if (b.presentationPath && !b.presentationPdfPath) kickBlockSlides(lesson.id, b.id);
     }
+    const deck = pickDeck(lesson.decks, lang);
+    if (deck && !deck.pdfPath) kickDeckSlides(lesson.id, deck.lang);
 
     res.json({
       success: true,
@@ -309,6 +312,8 @@ learningRouter.get('/course/lesson/:slug', async (req, res, next) => {
         coverPath: lesson.coverPath,
         title: pickLang(lesson.titles, lang, 'title') ?? lesson.slug,
         summary: pickLang(lesson.titles, lang, 'summary') ?? '',
+        // the whole-lesson deck for this language — replaces block content in the reader
+        deck,
         blocks: lesson.blocks.map((b) => ({
           id: b.id,
           order: b.order,
@@ -478,6 +483,18 @@ learningRouter.get('/course/lesson/:slug/blocks/:blockId/slides', async (req, re
     if (!learner.courseId) throw new AppError(403, 'You are not assigned to a course yet.');
     const lessonRef = await loadLesson(learner.courseId, req.params.slug);
     res.json({ success: true, data: await ensureBlockSlides(lessonRef.id, req.params.blockId) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Whole-lesson deck of one language (?lang=KI|EN|FR), converted on demand. */
+learningRouter.get('/course/lesson/:slug/deck/slides', async (req, res, next) => {
+  try {
+    const learner = await learnerOf(req);
+    if (!learner.courseId) throw new AppError(403, 'You are not assigned to a course yet.');
+    const lessonRef = await loadLesson(learner.courseId, req.params.slug);
+    res.json({ success: true, data: await ensureDeckSlides(lessonRef.id, parseLang(req.query.lang)) });
   } catch (err) {
     next(err);
   }
