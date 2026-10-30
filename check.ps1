@@ -1,0 +1,1 @@
+Select-String -Path "C:\Users\ud\Desktop\app-provisiona\client\src\pages\portal\PortalLessonPage.tsx" -Pattern "practice" | % { $_.LineNumber } | Select-Object -First 3
