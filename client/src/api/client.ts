@@ -11,6 +11,8 @@ import type {
   LearnProgress,
   LessonExamAttempt,
   LessonExamResult,
+  LessonExamAttemptHistoryItem,
+  LessonPracticePayload,
   MonitorPc,
   MonitorSummary,
   Question,
@@ -413,6 +415,12 @@ export const api = {
     request<{ success: boolean; result: LessonExamResult }>(
       `/pc/course/lesson/${encodeURIComponent(slug)}/exam/submit`,
       { method: 'POST', body: JSON.stringify({ sessionId }) },
+      token,
+    ),
+  pcLessonExamHistory: (token: string, slug: string) =>
+    request<{ success: boolean; data: LessonExamAttemptHistoryItem[] }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/exam/history`,
+      {},
       token,
     ),
 };

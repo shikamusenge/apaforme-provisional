@@ -3,7 +3,9 @@ import type {
   LearnLessonDetail,
   LearnProgress,
   LessonExamAttempt,
+  LessonExamAttemptHistoryItem,
   LessonExamResult,
+  LessonPracticePayload,
   PortalCertificate,
   PortalCourseItem,
   PortalExamResult,
@@ -143,6 +145,16 @@ export const studentApi = {
     request<{ success: boolean; result: LessonExamResult }>(
       `/student/course/lesson/${encodeURIComponent(slug)}/exam/submit`,
       { method: 'POST', body: JSON.stringify({ sessionId }) },
+    ),
+
+  /** Free practice: the exam's questions with answers — no session, no attempt. */
+  lessonExamPractice: (slug: string) =>
+    request<{ success: boolean; data: LessonPracticePayload }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/exam/practice`,
+    ),
+  lessonExamHistory: (slug: string) =>
+    request<{ success: boolean; data: LessonExamAttemptHistoryItem[] }>(
+      `/student/course/lesson/${encodeURIComponent(slug)}/exam/history`,
     ),
 
   shop: (lang: string) => request<{ success: boolean; data: PortalShop }>(`/student/shop?lang=${lang.toUpperCase()}`),

@@ -17,6 +17,8 @@ import {
   startLessonExam,
   saveLessonExamAnswer,
   submitLessonExam,
+  practiceLessonExam,
+  lessonExamHistory,
 } from '../lib/lessonExam.js';
 import { availableProviders, gatewayFor } from '../lib/payments/index.js';
 import { markPaymentFailed, markPaymentPaid } from '../lib/payments/fulfil.js';
@@ -785,6 +787,28 @@ studentRouter.post(
     }
   },
 );
+
+/** Free practice: the exam's questions with answers, no session, no attempt. */
+studentRouter.get('/course/lesson/:slug/exam/practice', async (req, res, next) => {
+  try {
+    const student = await studentOf(req);
+    const lessonRef = await loadLesson(student.id, req.params.slug);
+    res.json({ success: true, data: await practiceLessonExam(lessonRef.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Past attempts for this lesson's exam (one row per session with marks). */
+studentRouter.get('/course/lesson/:slug/exam/history', async (req, res, next) => {
+  try {
+    const student = await studentOf(req);
+    const lessonRef = await loadLesson(student.id, req.params.slug);
+    res.json({ success: true, data: await lessonExamHistory(student.id, lessonRef.id) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ---------- my results ----------
 

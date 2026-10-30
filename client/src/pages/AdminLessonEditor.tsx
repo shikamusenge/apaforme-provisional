@@ -76,6 +76,14 @@ export default function AdminLessonEditor() {
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<Question[]>([]);
   const [searching, setSearching] = useState(false);
+  const [resultsTotal, setResultsTotal] = useState(0);
+  const [resultsHasMore, setResultsHasMore] = useState(false);
+  const [resultsPage, setResultsPage] = useState(1);
+  const [quizBulkBusy, setQuizBulkBusy] = useState(false);
+  const [examResultsTotal, setExamResultsTotal] = useState(0);
+  const [examResultsHasMore, setExamResultsHasMore] = useState(false);
+  const [examResultsPage, setExamResultsPage] = useState(1);
+  const [examBulkBusy, setExamBulkBusy] = useState(false);
   const coverRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
@@ -228,6 +236,15 @@ export default function AdminLessonEditor() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // pre-fill both pickers with the first page of addable questions — only once
+  // the lesson's own picked sets are known, so picked items are filtered out
+  useEffect(() => {
+    if (loading) return;
+    void runSearch();
+    if (exam) void runExamSearch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
 
   // ---- meta helpers ----
   const setTitle = (lang: Lang, patch: Partial<LessonTitleRow>) =>
@@ -393,17 +410,57 @@ export default function AdminLessonEditor() {
   };
 
   // ---- quiz helpers ----
-  const runSearch = async () => {
+  /** One page of bank questions for the picker — questions already in the
+   *  lesson are filtered out so the "+" button is never a dead end. */
+  const runSearch = async (page = 1) => {
     setSearching(true);
     try {
-      const params = new URLSearchParams({ perPage: '12', lang: 'EN' });
+      const params = new URLSearchParams({ perPage: '20', lang: 'EN', page: String(page) });
       if (search.trim()) params.set('search', search.trim());
       const res = await api.listQuestions(token, `?${params.toString()}`);
-      setResults(res.data as Question[]);
+      const raw = res.data as Question[];
+      const picked = new Set(quiz.map((q) => q.questionId));
+      const fresh = raw.filter((q) => !picked.has(q.id));
+      setResultsTotal(res.total);
+      setResultsPage(page);
+      setResultsHasMore(raw.length === 20);
+      setResults((rs) => (page === 1 ? fresh : [...rs, ...fresh.filter((f) => !rs.some((r) => r.id === f.id))]));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setSearching(false);
+    }
+  };
+
+  /** Links every question the current search matches — the bank list is paginated at 200. */
+  const addAllQuizMatching = async () => {
+    const qs = new URLSearchParams({ lang: 'EN', perPage: '200' });
+    if (search.trim()) qs.set('search', search.trim());
+    setQuizBulkBusy(true);
+    setError('');
+    try {
+      const add: Question[] = [];
+      const ids = new Set<string>(quiz.map((q) => q.questionId));
+      const first = await api.listQuestions(token, `?${qs.toString()}`);
+      for (const q of first.data) if (!ids.has(q.id)) { ids.add(q.id); add.push(q); }
+      const pages = Math.ceil(first.total / 200);
+      for (let page = 2; page <= pages; page++) {
+        qs.set('page', String(page));
+        const next = await api.listQuestions(token, `?${qs.toString()}`);
+        for (const q of next.data) if (!ids.has(q.id)) { ids.add(q.id); add.push(q); }
+      }
+      if (add.length > 0) {
+        setQuiz((items) => [
+          ...items,
+          ...add.map((q) => ({ questionId: q.id, number: q.number, label: labelOf(q) })),
+        ]);
+        const added = new Set(add.map((q) => q.id));
+        setResults((rs) => rs.filter((r) => !added.has(r.id)));
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setQuizBulkBusy(false);
     }
   };
 
@@ -428,17 +485,58 @@ export default function AdminLessonEditor() {
     setExamDirty(true);
   };
 
-  const runExamSearch = async () => {
+  /** One page of bank questions for the exam picker — questions already in
+   *  the exam are filtered out so the "+" button is never a dead end. */
+  const runExamSearch = async (page = 1) => {
     setExamSearching(true);
     try {
-      const params = new URLSearchParams({ perPage: '12', lang: 'EN' });
+      const params = new URLSearchParams({ perPage: '20', lang: 'EN', page: String(page) });
       if (examSearch.trim()) params.set('search', examSearch.trim());
       const res = await api.listQuestions(token, `?${params.toString()}`);
-      setExamResults(res.data as Question[]);
+      const raw = res.data as Question[];
+      const picked = new Set(examQuestions.map((q) => q.questionId));
+      const fresh = raw.filter((q) => !picked.has(q.id));
+      setExamResultsTotal(res.total);
+      setExamResultsPage(page);
+      setExamResultsHasMore(raw.length === 20);
+      setExamResults((rs) => (page === 1 ? fresh : [...rs, ...fresh.filter((f) => !rs.some((r) => r.id === f.id))]));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setExamSearching(false);
+    }
+  };
+
+  /** Links every question the current search matches — the bank list is paginated at 200. */
+  const addAllExamMatching = async () => {
+    const qs = new URLSearchParams({ lang: 'EN', perPage: '200' });
+    if (examSearch.trim()) qs.set('search', examSearch.trim());
+    setExamBulkBusy(true);
+    setError('');
+    try {
+      const add: Question[] = [];
+      const ids = new Set<string>(examQuestions.map((q) => q.questionId));
+      const first = await api.listQuestions(token, `?${qs.toString()}`);
+      for (const q of first.data) if (!ids.has(q.id)) { ids.add(q.id); add.push(q); }
+      const pages = Math.ceil(first.total / 200);
+      for (let page = 2; page <= pages; page++) {
+        qs.set('page', String(page));
+        const next = await api.listQuestions(token, `?${qs.toString()}`);
+        for (const q of next.data) if (!ids.has(q.id)) { ids.add(q.id); add.push(q); }
+      }
+      if (add.length > 0) {
+        setExamQuestions((items) => [
+          ...items,
+          ...add.map((q) => ({ questionId: q.id, number: q.number, label: labelOf(q) })),
+        ]);
+        setExamDirty(true);
+        const added = new Set(add.map((q) => q.id));
+        setExamResults((rs) => rs.filter((r) => !added.has(r.id)));
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExamBulkBusy(false);
     }
   };
 
@@ -1051,27 +1149,50 @@ export default function AdminLessonEditor() {
               if (e.key === 'Enter') void runSearch();
             }}
           />
-          <button className="btn-secondary text-sm" onClick={runSearch} disabled={searching}>
+          <button className="btn-secondary text-sm" onClick={() => void runSearch()} disabled={searching}>
             {searching ? '…' : t('common.search')}
           </button>
         </div>
 
         {results.length > 0 && (
-          <div className="border border-gray-200 rounded-lg mb-4 divide-y divide-gray-100">
-            {results.map((q) => (
-              <div key={q.id} className="flex items-center gap-3 px-3 py-2">
-                {q.imagePath ? (
-                  <img src={q.imagePath} alt="" className="h-8 w-10 object-contain border rounded bg-slate-50" />
-                ) : (
-                  <div className="h-8 w-10 rounded border border-dashed border-gray-300" />
+          <>
+            <div className="border border-gray-200 rounded-lg mb-2 divide-y divide-gray-100">
+              {results.map((q) => (
+                <div key={q.id} className="flex items-center gap-3 px-3 py-2">
+                  {q.imagePath ? (
+                    <img src={q.imagePath} alt="" className="h-8 w-10 object-contain border rounded bg-slate-50" />
+                  ) : (
+                    <div className="h-8 w-10 rounded border border-dashed border-gray-300" />
+                  )}
+                  <p className="flex-1 text-xs text-gray-700 truncate">{labelOf(q)}</p>
+                  <button className="btn-secondary !px-2 !py-1 text-xs" onClick={() => addQuiz(q)}>
+                    + {t('admin.lesson.addToQuiz')}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-3 mb-4 text-xs text-gray-500">
+              <span>
+                {t('admin.lesson.matchCount')
+                  .replace('{shown}', String(results.length))
+                  .replace('{total}', String(resultsTotal))}
+              </span>
+              <div className="flex gap-2">
+                {resultsHasMore && (
+                  <button
+                    className="btn-ghost !px-2 !py-1 text-xs"
+                    disabled={searching}
+                    onClick={() => void runSearch(resultsPage + 1)}
+                  >
+                    {searching ? '…' : `↓ ${t('admin.lesson.loadMore')}`}
+                  </button>
                 )}
-                <p className="flex-1 text-xs text-gray-700 truncate">{labelOf(q)}</p>
-                <button className="btn-secondary !px-2 !py-1 text-xs" onClick={() => addQuiz(q)}>
-                  + {t('admin.lesson.addToQuiz')}
+                <button className="btn-secondary !px-2 !py-1 text-xs" disabled={quizBulkBusy} onClick={() => void addAllQuizMatching()}>
+                  {quizBulkBusy ? '…' : `+ ${t('admin.lesson.addAll')}`}
                 </button>
               </div>
-            ))}
-          </div>
+            </div>
+          </>
         )}
 
         {quiz.length === 0 ? (
@@ -1220,21 +1341,44 @@ export default function AdminLessonEditor() {
             </div>
 
             {examResults.length > 0 && (
-              <div className="border border-gray-200 rounded-lg mb-4 divide-y divide-gray-100">
-                {examResults.map((q) => (
-                  <div key={q.id} className="flex items-center gap-3 px-3 py-2">
-                    {q.imagePath ? (
-                      <img src={q.imagePath} alt="" className="h-8 w-10 object-contain border rounded bg-slate-50" />
-                    ) : (
-                      <div className="h-8 w-10 rounded border border-dashed border-gray-300" />
+              <>
+                <div className="border border-gray-200 rounded-lg mb-2 divide-y divide-gray-100">
+                  {examResults.map((q) => (
+                    <div key={q.id} className="flex items-center gap-3 px-3 py-2">
+                      {q.imagePath ? (
+                        <img src={q.imagePath} alt="" className="h-8 w-10 object-contain border rounded bg-slate-50" />
+                      ) : (
+                        <div className="h-8 w-10 rounded border border-dashed border-gray-300" />
+                      )}
+                      <p className="flex-1 text-xs text-gray-700 truncate">{labelOf(q)}</p>
+                      <button className="btn-secondary !px-2 !py-1 text-xs" onClick={() => addExamQuestion(q)}>
+                        + {t('admin.lesson.addToQuiz')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-3 mb-4 text-xs text-gray-500">
+                  <span>
+                    {t('admin.lesson.matchCount')
+                      .replace('{shown}', String(examResults.length))
+                      .replace('{total}', String(examResultsTotal))}
+                  </span>
+                  <div className="flex gap-2">
+                    {examResultsHasMore && (
+                      <button
+                        className="btn-ghost !px-2 !py-1 text-xs"
+                        disabled={examSearching}
+                        onClick={() => void runExamSearch(examResultsPage + 1)}
+                      >
+                        {examSearching ? '…' : `↓ ${t('admin.lesson.loadMore')}`}
+                      </button>
                     )}
-                    <p className="flex-1 text-xs text-gray-700 truncate">{labelOf(q)}</p>
-                    <button className="btn-secondary !px-2 !py-1 text-xs" onClick={() => addExamQuestion(q)}>
-                      + {t('admin.lesson.addToQuiz')}
+                    <button className="btn-secondary !px-2 !py-1 text-xs" disabled={examBulkBusy} onClick={() => void addAllExamMatching()}>
+                      {examBulkBusy ? '…' : `+ ${t('admin.lesson.addAll')}`}
                     </button>
                   </div>
-                ))}
-              </div>
+                </div>
+              </>
             )}
 
             <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">

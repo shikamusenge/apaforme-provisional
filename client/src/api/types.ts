@@ -276,6 +276,41 @@ export interface LessonExamState {
   inProgressSessionId: string | null;
 }
 
+/** One question of the free practice run: same set as the exam, answers included. */
+export interface LessonPracticeQuestion {
+  id: string;
+  number: number;
+  imagePath: string | null;
+  text: { en: string; fr: string; ki: string };
+  options: {
+    A: { en: string; fr: string; ki: string };
+    B: { en: string; fr: string; ki: string };
+    C: { en: string; fr: string; ki: string };
+    D: { en: string; fr: string; ki: string };
+  };
+  optionImages: { A: string | null; B: string | null; C: string | null; D: string | null };
+  correctLetter: 'A' | 'B' | 'C' | 'D' | null;
+}
+
+/** The free practice payload: exam meta + questions with answers, no session. */
+export interface LessonExamAttemptHistoryItem {
+  id: string;
+  attempt: number;
+  status: string;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  result: {
+    passed: boolean;
+    scorePercent: number;
+    correctCount: number;
+    wrongCount: number;
+    unansweredCount: number;
+    totalQuestions: number;
+    awardedAt: string;
+  } | null;
+}
+
 /** One running lesson-exam attempt: the questions plus the live timer state. */
 export interface LessonExamAttempt {
   resumed: boolean;

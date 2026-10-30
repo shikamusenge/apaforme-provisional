@@ -109,9 +109,11 @@ export default function PortalLesson() {
         await studentApi.lessonExamAnswer(slug!, sessionId, questionId, letter, timeRemaining);
       }}
       examSubmit={async (sessionId) => (await studentApi.lessonExamSubmit(slug!, sessionId)).result}
+      examHistory={async () => (await studentApi.lessonExamHistory(slug!)).data}
       onExamFinished={() => load(true)}
       slides={async (lessonSlug, blockId) => (await studentApi.lessonSlides(lessonSlug, blockId)).data}
       deckSlides={async () => studentApi.lessonDeckSlides(slug!, lang)}
+      practice={async () => (await studentApi.lessonExamPractice(slug!)).data}
     />
   );
 }

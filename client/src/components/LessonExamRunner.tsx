@@ -16,7 +16,7 @@ export interface LessonExamRunnerProps {
   /** An attempt just finished: the parent reloads the lesson so the gate updates. */
   onFinished?: (passed: boolean) => void;
   /** "Continue" on a passed result: go to the next lesson (or back to the course). */
-  onContinue?: () => void;
+  onContinue?: (passed: boolean) => void;
 }
 
 /**
@@ -175,7 +175,7 @@ export default function LessonExamRunner({
           </div>
         )}
         <div className="px-5 pb-5 flex items-center justify-between gap-3">
-          <button className="btn-primary text-sm" onClick={() => onContinue?.()}>
+          <button className="btn-primary text-sm" onClick={() => onContinue?.(passed)}>
             {t('learn.exam.continue')} →
           </button>
           {canRetry && (

@@ -456,3 +456,115 @@ export async function submitLessonExam(candidateId: string, sessionId: string): 
   });
   return result;
 }
+
+
+export async function lessonExamHistory(candidateId: string, lessonId: string) {
+  const exam = await lessonExamMeta(lessonId);
+  if (!exam) return [];
+
+  const sessions = await prisma.examSession.findMany({
+    where: { examId: exam.id, candidateId },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      status: true,
+      createdAt: true,
+      startedAt: true,
+      endedAt: true,
+      result: {
+        select: {
+          passed: true,
+          scorePercent: true,
+          correctCount: true,
+          wrongCount: true,
+          unansweredCount: true,
+          totalQuestions: true,
+          awardedAt: true,
+        },
+      },
+    },
+  });
+
+  return sessions.map((s, idx) => ({
+    id: s.id,
+    attempt: idx + 1,
+    status: s.status,
+    createdAt: s.createdAt,
+    startedAt: s.startedAt,
+    endedAt: s.endedAt,
+    result: s.result
+      ? {
+          passed: s.result.passed,
+          scorePercent: s.result.scorePercent,
+          correctCount: s.result.correctCount,
+          wrongCount: s.result.wrongCount,
+          unansweredCount: s.result.unansweredCount,
+          totalQuestions: s.result.totalQuestions,
+          awardedAt: s.result.awardedAt,
+        }
+      : null,
+  }));
+}
+
+
+export interface LessonPracticeQuestion {
+  id: string;
+  number: number;
+  imagePath: string | null;
+  text: { en: string; fr: string; ki: string };
+  options: {
+    A: { en: string; fr: string; ki: string };
+    B: { en: string; fr: string; ki: string };
+    C: { en: string; fr: string; ki: string };
+    D: { en: string; fr: string; ki: string };
+  };
+  optionImages: { A: string | null; B: string | null; C: string | null; D: string | null };
+  correctLetter: Letter | null;
+}
+
+export async function practiceLessonExam(
+  lessonId: string,
+): Promise<{ exam: LessonExamMeta; questions: LessonPracticeQuestion[] }> {
+  const exam = await prisma.exam.findFirst({
+    where: { lessonId, status: 'ACTIVE' },
+    select: META_SELECT,
+  });
+  if (!exam) throw new AppError(404, 'This lesson does not have an exam yet.');
+  const questionIds = await pickQuestionIds(exam.id);
+  if (questionIds.length === 0) return { exam, questions: [] };
+
+  const rows = await prisma.question.findMany({
+    where: { id: { in: questionIds } },
+    select: {
+      id: true,
+      number: true,
+      imagePath: true,
+      correctLetter: true,
+      optionImageA: true,
+      optionImageB: true,
+      optionImageC: true,
+      optionImageD: true,
+    },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const langText = await questionLocalizer(questionIds);
+
+  const questions = questionIds
+    .map((id) => byId.get(id))
+    .filter((q): q is NonNullable<typeof q> => Boolean(q))
+    .map((q) => ({
+      id: q.id,
+      number: q.number,
+      imagePath: q.imagePath,
+      text: langText(q.id, 'text'),
+      options: {
+        A: langText(q.id, 'optionA'),
+        B: langText(q.id, 'optionB'),
+        C: langText(q.id, 'optionC'),
+        D: langText(q.id, 'optionD'),
+      },
+      optionImages: { A: q.optionImageA, B: q.optionImageB, C: q.optionImageC, D: q.optionImageD },
+      correctLetter: (q.correctLetter as Letter | null) ?? null,
+    }));
+  return { exam, questions };
+}

@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import LanguageSwitcher from './LanguageSwitcher';
 import LessonVideo from './LessonVideo';
 import LessonExamRunner from './LessonExamRunner';
+import LessonPracticeRunner from './LessonPracticeRunner';
 import PresenterView from './PresenterView';
 import { RichText, Heading, stripHeading } from '../lib/richText';
 import type {
@@ -12,12 +13,14 @@ import type {
   LearnLessonDetail,
   LearnProgress,
   LessonExamAttempt,
+  LessonExamAttemptHistoryItem,
   LessonExamResult,
+  LessonPracticePayload,
 } from '../api/types';
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
 type Letter = (typeof LETTERS)[number];
-type Tab = 'slides' | 'content' | 'exercise' | 'exam' | 'progress';
+type Tab = 'slides' | 'content' | 'practice' | 'exercise' | 'exam' | 'history' | 'progress';
 
 export interface LessonPresenterProps {
   /** The course the lesson belongs to; supplies the back link and neighbours. */
@@ -36,6 +39,7 @@ export interface LessonPresenterProps {
   examStart?: () => Promise<LessonExamAttempt>;
   examAnswer?: (sessionId: string, questionId: string, letter: Letter | null, timeRemaining: number) => Promise<void>;
   examSubmit?: (sessionId: string) => Promise<LessonExamResult>;
+  examHistory?: () => Promise<LessonExamAttemptHistoryItem[]>;
   /** After an attempt: reload the lesson so the pass/unlock state is fresh. */
   onExamFinished?: () => void | Promise<void>;
   /** "Continue" once the exam is passed. */
@@ -44,6 +48,8 @@ export interface LessonPresenterProps {
   slides?: (lessonSlug: string, blockId: string) => Promise<{ presentationPath: string; presentationPdfPath: string | null } | null>;
   /** Convert the whole-lesson deck (current language) on demand for the Slides tab. */
   deckSlides?: () => Promise<{ presentationPath: string; presentationPdfPath: string | null } | null>;
+  /** Free practice of the exam questions (no session, no attempt spent). */
+  practice?: () => Promise<LessonPracticePayload>;
 }
 
 /**
@@ -65,18 +71,35 @@ export default function LessonPresenter({
   examStart,
   examAnswer,
   examSubmit,
+  examHistory,
   onExamFinished,
   onExamContinue,
   slides,
   deckSlides,
+  practice,
 }: LessonPresenterProps) {
   const { t, lang } = useI18n();
   const navigate = useNavigate();
 
+  /** A lesson with its own exam replaces the practice exercise with the graded
+   *  exam: passing it is what unlocks the next lesson. */
+  const examState = lesson.exam ?? null;
+  const hasExam = Boolean(examState && examStart && examAnswer && examSubmit);
+
   /** The whole-lesson deck, when the lesson has one for this language (or a fallback). */
   const deck = lesson.deck ?? null;
-  /** The deck is the lesson's content — open the Slides tab first when it exists. */
-  const [tab, setTab] = useState<Tab>(deck ? 'slides' : 'content');
+
+  /** First tab to open: the deck is the lesson's content; a lesson without
+   *  written content drops the student straight onto what they must do. */
+  const initialTab = (l: LearnLessonDetail): Tab => {
+    if (l.deck) return 'slides';
+    if (!(l.blocks ?? []).length) {
+      if (l.exam && examStart && examAnswer && examSubmit) return 'exam';
+      if ((l.quiz ?? []).length > 0) return 'exercise';
+    }
+    return 'content';
+  };
+  const [tab, setTab] = useState<Tab>(initialTab(lesson));
   /** which block is on screen — the content tab presents one block at a time */
   const [step, setStep] = useState(0);
   /** the current slide surface, so it can be presented full screen */
@@ -89,6 +112,9 @@ export default function LessonPresenter({
   const [marking, setMarking] = useState(false);
   const [error, setError] = useState('');
   const [liveProgress, setLiveProgress] = useState(progress);
+  const [attemptHistory, setAttemptHistory] = useState<LessonExamAttemptHistoryItem[] | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
 
   // a different lesson (or a reload of the same one) starts a fresh presentation
   useEffect(() => {
@@ -103,7 +129,7 @@ export default function LessonPresenter({
     setPicked(p);
     setLocked(lock);
     setLiveProgress(progress);
-    setTab((lesson.deck ?? null) ? 'slides' : 'content');
+    setTab(initialTab(lesson));
     setStep(0);
     setError('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -114,15 +140,23 @@ export default function LessonPresenter({
     setLiveProgress(progress);
   }, [progress]);
 
+  const loadAttemptHistory = async () => {
+    if (!examHistory) return;
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      setAttemptHistory(await examHistory());
+    } catch (e) {
+      setHistoryError((e as Error).message);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const quiz: ExamQuestionPayload[] = lesson.quiz ?? [];
   const total = quiz.length;
   const answered = liveProgress.answeredCount;
   const score = liveProgress.correctCount;
-
-  // A lesson with its own exam replaces the practice exercise with the graded
-  // exam: passing it is what unlocks the next lesson.
-  const examState = lesson.exam ?? null;
-  const hasExam = Boolean(examState && examStart && examAnswer && examSubmit);
 
   const neighbours = (() => {
     if (!course) return { prev: null, next: null };
@@ -314,7 +348,7 @@ export default function LessonPresenter({
           </section>
 
           {/* Tabs */}
-          <div className="flex gap-2 mb-4">
+          <div className="flex flex-wrap gap-2 mb-4">
             {deck && (
               <button
                 onClick={() => setTab('slides')}
@@ -333,6 +367,16 @@ export default function LessonPresenter({
             >
               {t('learn.tab.content')}
             </button>
+            {hasExam && practice && (
+              <button
+                onClick={() => setTab('practice')}
+                className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                  tab === 'practice' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+                }`}
+              >
+                {t('learn.tab.practice')}
+              </button>
+            )}
             {!hasExam && total > 0 && (
               <button
                 onClick={() => setTab('exercise')}
@@ -352,6 +396,19 @@ export default function LessonPresenter({
               >
                 {t('learn.tab.exam')}
                 {examState?.passed && <span className="ml-1.5">✓</span>}
+              </button>
+            )}
+            {hasExam && examHistory && (
+              <button
+                onClick={() => {
+                  setTab('history');
+                  void loadAttemptHistory();
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold ${
+                  tab === 'history' ? 'bg-brand-600 text-white' : 'bg-white border border-gray-200 text-gray-600'
+                }`}
+              >
+                {t('learn.tab.history')}
               </button>
             )}
             <button
@@ -410,11 +467,36 @@ export default function LessonPresenter({
             </div>
           )}
 
+          {/* ---------------- Practice: free rehearsal of the exam questions ---------------- */}
+          {tab === 'practice' && hasExam && practice && <LessonPracticeRunner load={practice} />}
+
           {/* ---------------- Content: one block per slide ---------------- */}
           {tab === 'content' && (
             <div>
               {blocks.length === 0 ? (
-                <div className="card p-8 text-center text-sm text-gray-500">{t('lesson.noContent')}</div>
+                <div className="card p-8 text-center">
+                  <p className="text-sm text-gray-500 mb-4">{t('lesson.noContent')}</p>
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    {deck && (
+                      <button className="btn-primary text-sm" onClick={() => setTab('slides')}>
+                        ▶ {t('learn.goToSlides')}
+                      </button>
+                    )}
+                    {hasExam && (
+                      <button
+                        className={deck ? 'btn-secondary text-sm' : 'btn-primary text-sm'}
+                        onClick={() => setTab('exam')}
+                      >
+                        {t('learn.goToExam')} →
+                      </button>
+                    )}
+                    {!hasExam && !deck && total > 0 && (
+                      <button className="btn-primary text-sm" onClick={() => setTab('exercise')}>
+                        {t('learn.tab.exercise')} →
+                      </button>
+                    )}
+                  </div>
+                </div>
               ) : (
                 <>
                   <section ref={slideRef} className="slide-stage">
@@ -649,13 +731,99 @@ export default function LessonPresenter({
               start={examStart}
               answer={examAnswer}
               submit={examSubmit}
-              onFinished={() => void onExamFinished?.()}
-              onContinue={() => {
+              onFinished={() => {
+                void onExamFinished?.();
+                void loadAttemptHistory();
+              }}
+              onContinue={(passed) => {
+                // a failed attempt must not jump to the locked next lesson (403)
+                if (!passed) {
+                  navigate(backHref);
+                  return;
+                }
                 if (onExamContinue) onExamContinue();
                 else if (neighbours.next) navigate(lessonHref(neighbours.next.slug));
                 else navigate(backHref);
               }}
             />
+          )}
+
+          {/* ---------------- Attempt history ---------------- */}
+          {tab === 'history' && hasExam && examHistory && (
+            <section className="card p-5">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <h2 className="font-bold text-gray-900">{t('learn.tab.history')}</h2>
+                <button
+                  type="button"
+                  className="btn-secondary text-xs"
+                  onClick={() => void loadAttemptHistory()}
+                  disabled={historyLoading}
+                >
+                  {t('common.retry')}
+                </button>
+              </div>
+              {historyLoading && <p className="text-sm text-gray-500">{t('common.loading')}</p>}
+              {historyError && (
+                <p role="alert" className="rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2">
+                  {historyError}
+                </p>
+              )}
+              {!historyLoading && !historyError && attemptHistory?.length === 0 && (
+                <p className="text-sm text-gray-500">{t('learn.history.empty')}</p>
+              )}
+              {!historyLoading && !historyError && attemptHistory && attemptHistory.length > 0 && (
+                <ol className="space-y-3">
+                  {attemptHistory.map((attempt) => {
+                    const attemptDate = attempt.result?.awardedAt ?? attempt.createdAt;
+                    const status = attempt.result
+                      ? attempt.result.passed
+                        ? t('exam.result.pass')
+                        : t('exam.result.fail')
+                      : attempt.status === 'STARTED'
+                        ? t('learn.history.inProgress')
+                        : t('learn.history.noResult');
+                    return (
+                      <li
+                        key={attempt.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 p-4"
+                      >
+                        <div>
+                          <div className="font-semibold text-gray-900">
+                            {t('learn.history.attempt').replace('{n}', String(attempt.attempt))}
+                          </div>
+                          <time dateTime={attemptDate} className="text-xs text-gray-500">
+                            {new Date(attemptDate).toLocaleString()}
+                          </time>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {attempt.result && (
+                            <div className="text-right">
+                              <div className="font-bold text-gray-900">
+                                {t('exam.result.score')}: {Math.round(attempt.result.scorePercent)}%
+                              </div>
+                              <div className="text-xs text-gray-500">
+                                {t('exam.result.correct')}: {attempt.result.correctCount}/{attempt.result.totalQuestions}
+                              </div>
+                            </div>
+                          )}
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-bold ${
+                              attempt.result?.passed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : attempt.result
+                                  ? 'bg-red-50 text-red-700'
+                                  : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {status}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </section>
           )}
 
           {/* ---------------- Progress ---------------- */}
@@ -749,7 +917,9 @@ export default function LessonPresenter({
             </div>
           )}
 
-          {/* Prev / next lesson */}
+          {/* Prev / next lesson — under sequential unlock the next lesson stays
+              closed until this one is passed, so the link says so instead of
+              leading into a 403. */}
           <div className="flex items-center justify-between gap-3 mt-6 mb-4">
             {neighbours.prev ? (
               <Link to={lessonHref(neighbours.prev.slug)} className="btn-secondary text-sm">
@@ -760,11 +930,23 @@ export default function LessonPresenter({
                 ← {backLabel ?? t('learn.allLessons')}
               </Link>
             )}
-            {neighbours.next && (
-              <Link to={lessonHref(neighbours.next.slug)} className="btn-primary text-sm">
-                {neighbours.next.title} →
-              </Link>
-            )}
+            {neighbours.next &&
+              (lesson.gate?.course?.sequentialUnlock && !lesson.gate.passed ? (
+                <button
+                  type="button"
+                  className="btn-secondary !border-amber-300 !bg-amber-50 !text-amber-800 text-sm text-right max-w-[65%]"
+                  onClick={() => setTab(hasExam ? 'exam' : total > 0 ? 'exercise' : 'content')}
+                >
+                  🔒{' '}
+                  {hasExam
+                    ? t('learn.nextLockedExam').replace('{title}', neighbours.next.title)
+                    : t('learn.nextLockedQuiz').replace('{title}', neighbours.next.title)}
+                </button>
+              ) : (
+                <Link to={lessonHref(neighbours.next.slug)} className="btn-primary text-sm">
+                  {neighbours.next.title} →
+                </Link>
+              ))}
           </div>
         </>
       </main>

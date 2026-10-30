@@ -111,9 +111,11 @@ export default function LearnLesson() {
         await api.pcLessonExamAnswer(token(), slug!, sessionId, questionId, letter, timeRemaining);
       }}
       examSubmit={async (sessionId) => (await api.pcLessonExamSubmit(token(), slug!, sessionId)).result}
+      examHistory={async () => (await api.pcLessonExamHistory(token(), slug!)).data}
       onExamFinished={() => load(true)}
       slides={async (lessonSlug, blockId) => (await api.pcLessonSlides(token(), lessonSlug, blockId)).data}
       deckSlides={async () => api.pcLessonDeckSlides(token(), slug!, lang)}
+      practice={async () => (await api.pcLessonExamPractice(token(), slug!)).data}
     />
   );
 }

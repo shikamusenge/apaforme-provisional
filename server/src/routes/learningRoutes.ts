@@ -14,6 +14,8 @@ import {
   startLessonExam,
   saveLessonExamAnswer,
   submitLessonExam,
+  practiceLessonExam,
+  lessonExamHistory,
 } from '../lib/lessonExam.js';
 
 const LANGS = ['KI', 'EN', 'FR'] as const;
@@ -570,5 +572,29 @@ learningRouter.post(
     }
   },
 );
+
+/** Free practice: the exam's questions with answers, no session, no attempt. */
+learningRouter.get('/course/lesson/:slug/exam/practice', async (req, res, next) => {
+  try {
+    const learner = await learnerOf(req);
+    if (!learner.courseId) throw new AppError(403, 'You are not assigned to a course yet.');
+    const lessonRef = await loadLesson(learner.courseId, req.params.slug);
+    res.json({ success: true, data: await practiceLessonExam(lessonRef.id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Past attempts for this lesson's exam (one row per session with marks). */
+learningRouter.get('/course/lesson/:slug/exam/history', async (req, res, next) => {
+  try {
+    const learner = await learnerOf(req);
+    if (!learner.courseId) throw new AppError(403, 'You are not assigned to a course yet.');
+    const lessonRef = await loadLesson(learner.courseId, req.params.slug);
+    res.json({ success: true, data: await lessonExamHistory(learner.id, lessonRef.id) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default learningRouter;
