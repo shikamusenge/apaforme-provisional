@@ -423,4 +423,16 @@ export const api = {
       {},
       token,
     ),
+  pcLessonExamPractice: (token: string, slug: string) =>
+    request<{ success: boolean; data: LessonPracticePayload }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/exam/practice`,
+      {},
+      token,
+    ),
+  pcLessonExamHistory: (token: string, slug: string) =>
+    request<{ success: boolean; data: LessonExamAttemptHistoryItem[] }>(
+      `/pc/course/lesson/${encodeURIComponent(slug)}/exam/history`,
+      {},
+      token,
+    ),
 };

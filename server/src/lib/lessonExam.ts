@@ -547,7 +547,22 @@ export async function practiceLessonExam(
     },
   });
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const langText = await questionLocalizer(questionIds);
+
+  const contents = await prisma.questionContent.findMany({ where: { questionId: { in: questionIds } } });
+  const contentMap = new Map<string, Record<string, { text: string; optionA: string; optionB: string; optionC: string; optionD: string }>>();
+  for (const c of contents) {
+    const byLang = contentMap.get(c.questionId) ?? {};
+    byLang[c.lang] = { text: c.text, optionA: c.optionA, optionB: c.optionB, optionC: c.optionC, optionD: c.optionD };
+    contentMap.set(c.questionId, byLang);
+  }
+  const langText = (id: string, field: 'text' | 'optionA' | 'optionB' | 'optionC' | 'optionD') => {
+    const byLang = contentMap.get(id);
+    return {
+      en: byLang?.EN?.[field] ?? byLang?.FR?.[field] ?? byLang?.KI?.[field] ?? '',
+      fr: byLang?.FR?.[field] ?? byLang?.EN?.[field] ?? byLang?.KI?.[field] ?? '',
+      ki: byLang?.KI?.[field] ?? byLang?.EN?.[field] ?? byLang?.FR?.[field] ?? '',
+    };
+  };
 
   const questions = questionIds
     .map((id) => byId.get(id))
