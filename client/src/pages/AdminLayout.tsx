@@ -10,20 +10,30 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const token = localStorage.getItem('adminToken');
   const [adminName, setAdminName] = useState('');
+  const [authorized, setAuthorized] = useState(false);
+  const [checking, setChecking] = useState(Boolean(token));
   const [liveDot, setLiveDot] = useState(false);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token) { setChecking(false); return; }
+    let active = true;
     api.adminMe(token)
       .then((res) => {
+        if (!active) return;
         const a = res.admin as { name?: string; username: string };
         setAdminName(a.name || a.username);
+        setAuthorized(true);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        localStorage.removeItem('adminToken');
+      })
+      .finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
   }, [token]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !authorized) return;
     const s = io('/', { auth: { token } });
     s.on('connect', () => setLiveDot(true));
     s.on('disconnect', () => setLiveDot(false));
@@ -31,9 +41,11 @@ export default function AdminLayout() {
     return () => {
       s.disconnect();
     };
-  }, [token]);
+  }, [token, authorized]);
 
   if (!token) return <Navigate to="/admin/login" replace />;
+  if (checking) return <div className="min-h-screen flex items-center justify-center bg-slate-100 text-slate-600">Checking your access…</div>;
+  if (!authorized) return <Navigate to="/admin/login" replace />;
 
   const nav = [
     { to: '/admin/dashboard', label: t('admin.dashboard'), icon: '◫' },

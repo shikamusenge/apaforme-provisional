@@ -48,6 +48,13 @@ export default function AdminQuestions() {
   const openEdit = (q: Row) => {
     setEditing(q);
     setEditError('');
+    const allLangs = ['KI', 'EN', 'FR'] as const;
+    const contents = allLangs.map((lang) => {
+      const existing = q.contents.find((c) => c.lang === lang);
+      return existing
+        ? { ...existing }
+        : { lang, text: '', optionA: '', optionB: '', optionC: '', optionD: '' };
+    });
     setForm({
       number: q.number,
       pattern: q.pattern ?? '',
@@ -58,7 +65,7 @@ export default function AdminQuestions() {
       optionImageB: q.optionImageB ?? null,
       optionImageC: q.optionImageC ?? null,
       optionImageD: q.optionImageD ?? null,
-      contents: q.contents.map((c) => ({ ...c })),
+      contents,
       _newImage: null,
       _optFiles: {},
     });
@@ -93,6 +100,21 @@ export default function AdminQuestions() {
           optPaths[l] = up.imagePath ?? null;
         }
       }
+      const contents = form.contents
+        .filter((c) => c.text.trim().length > 0)
+        .map((c) => ({
+          lang: c.lang,
+          text: c.text,
+          optionA: c.optionA,
+          optionB: c.optionB,
+          optionC: c.optionC,
+          optionD: c.optionD,
+        }));
+      if (contents.length === 0) {
+        setEditError('At least one language content (with text) is required.');
+        setEditSaving(false);
+        return;
+      }
       await api.updateQuestion(token, editing.id, {
         number: form.number,
         pattern: form.pattern.trim() || null,
@@ -103,14 +125,7 @@ export default function AdminQuestions() {
         optionImageB: optPaths.B,
         optionImageC: optPaths.C,
         optionImageD: optPaths.D,
-        contents: form.contents.map((c) => ({
-          lang: c.lang,
-          text: c.text,
-          optionA: c.optionA,
-          optionB: c.optionB,
-          optionC: c.optionC,
-          optionD: c.optionD,
-        })),
+        contents,
       });
       setEditing(null);
       setForm(null);
@@ -419,7 +434,10 @@ export default function AdminQuestions() {
 
             {form.contents.map((c) => (
               <div key={c.lang} className="mb-4 border border-gray-200 rounded-lg p-3">
-                <p className="text-xs font-bold text-gray-500 mb-2 uppercase tracking-wide">{c.lang}</p>
+                <p className="text-xs font-bold text-gray-500 mb-2 uppercase tracking-wide flex items-center gap-2">
+                  {c.lang}
+                  {!c.text.trim() && <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 normal-case">Missing translation</span>}
+                </p>
                 <label className="label">{t('admin.q.text')}</label>
                 <textarea
                   className="input !h-16 resize-y"

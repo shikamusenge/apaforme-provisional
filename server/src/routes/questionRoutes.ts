@@ -218,7 +218,14 @@ router.delete('/:id', async (req, res, next) => {
       select: IMAGE_COLUMN_SELECT,
     });
     if (!existing) throw new AppError(404, 'Question not found');
-    await prisma.question.delete({ where: { id: req.params.id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.examAnswer.deleteMany({ where: { questionId: req.params.id } });
+      await tx.examQuestion.deleteMany({ where: { questionId: req.params.id } });
+      await (tx as any).lessonQuizItem?.deleteMany?.({ where: { questionId: req.params.id } });
+      await (tx as any).lessonExamQuestion?.deleteMany?.({ where: { questionId: req.params.id } });
+      await tx.questionContent.deleteMany({ where: { questionId: req.params.id } });
+      await tx.question.delete({ where: { id: req.params.id } });
+    });
     IMAGE_COLUMNS.forEach((col) => removeManagedImage(existing[col]));
     res.json({ success: true });
   } catch (err) {
